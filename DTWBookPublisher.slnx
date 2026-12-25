@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DtwBookPublisher.Core/DtwBookPublisher.Core.csproj" />
+    <Project Path="src/DtwBookPublisher.Host/DtwBookPublisher.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DtwBookPublisher.Tests/DtwBookPublisher.Tests.csproj" />
+  </Folder>
+</Solution>

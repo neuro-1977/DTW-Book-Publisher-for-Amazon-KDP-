@@ -1,0 +1,38 @@
+{
+  "projectId": "00000000-0000-0000-0000-000000000001",
+  "format": "ebook",
+  "metadata": {
+    "title": "Sample Harbour Mystery (Placeholder)",
+    "subtitle": "Book One in the Coastal Tales",
+    "authorFirstName": "Author",
+    "authorLastName": "Placeholder",
+    "descriptionHtml": "<p>Sanitized example project payload for schema verification only.</p>",
+    "keywords": [
+      "cozy mystery",
+      "british coast",
+      "village detective"
+    ],
+    "categories": [
+      "Fiction > Mystery & Detective > Cozy"
+    ],
+    "adultContent": false,
+    "aiDisclosure": {
+      "text": "None",
+      "images": "None",
+      "translations": "None"
+    }
+  },
+  "assets": {
+    "manuscriptPath": "",
+    "coverPath": ""
+  },
+  "pricing": {
+    "marketplace": "amazon.co.uk",
+    "royaltyPlan": "70",
+    "listPriceGbp": 2.99
+  },
+  "automation": {
+    "stopBeforePublish": true,
+    "dryRun": true
+  }
+}

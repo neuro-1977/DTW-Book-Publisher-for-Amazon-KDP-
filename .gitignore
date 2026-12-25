@@ -1,0 +1,83 @@
+# ==============================================================================
+# DTW Book Publisher for Amazon KDP — STRICT PUBLIC REPO HYGIENE (.gitignore)
+# NEVER commit auth tokens, browser profiles, manuscripts, or personal data.
+# ==============================================================================
+
+# --- Playwright, KDP Auth, Cookies & Browser Profiles (NON-NEGOTIABLE) ---
+storageState.json
+*.storageState.json
+*storageState*.json
+*.auth.json
+*.cookies.json
+cookies.json
+cookies/
+browser-profile/
+browser-profiles/
+user-data-dir/
+.playwright/
+playwright/.cache/
+playwright-report/
+test-results/
+
+# --- Secrets, Environment & Credentials ---
+.env
+.env.*
+!.env.example
+secrets.*
+credentials.*
+*.pfx
+*.p12
+*.pem
+*.key
+
+# --- Auntie DTW Personal Data, Manuscripts, Covers & Local Project Data ---
+manuscripts/
+covers/
+books/
+projects/
+test-assets/
+local-data/
+BookProject.json
+*.BookProject.json
+*.docx
+*.doc
+*.rtf
+*.epub
+*.mobi
+*.kpf
+*.azw3
+*.sqlite
+*.db
+*.db-shm
+*.db-wal
+
+# --- .NET / C# Build Artifacts ---
+bin/
+obj/
+out/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+*.trx
+*.coverage
+
+# --- Node / React / Vite ---
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+
+# --- OS / Editor Noise ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/settings.json
+logs/
+*.log

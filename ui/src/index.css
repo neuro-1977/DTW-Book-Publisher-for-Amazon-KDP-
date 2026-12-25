@@ -1,0 +1,214 @@
+:root {
+  --ma-bg: #0b0f14;
+  --ma-surface: #131a23;
+  --ma-surface-elevated: #19222e;
+  --ma-border: rgba(255, 255, 255, 0.12);
+  --ma-text: #eef2f6;
+  --ma-text-muted: #9aa7b8;
+  --ma-accent: #34d399;
+  --ma-accent-bright: #00ff9f;
+  --ma-accent-surface: rgba(52, 211, 153, 0.1);
+  --ma-accent-border: rgba(52, 211, 153, 0.32);
+  --ma-captain: #fbbf24;
+  --ma-captain-surface: rgba(251, 191, 36, 0.12);
+  --ma-captain-border: rgba(251, 191, 36, 0.36);
+  --ma-error: #f87171;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  color: var(--ma-text);
+  background-color: var(--ma-bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(circle at top right, rgba(52, 211, 153, 0.08), transparent 45%),
+    var(--ma-bg);
+  color: var(--ma-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  font-size: 14px;
+}
+
+.app-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--ma-border);
+}
+
+.brand-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.brand-subtitle {
+  margin: 4px 0 0;
+  color: var(--ma-text-muted);
+  font-size: 14px;
+}
+
+.guard-banner {
+  margin-top: 20px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--ma-captain-surface);
+  border: 1px solid var(--ma-captain-border);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.guard-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--ma-captain);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--ma-accent-surface);
+  border: 1px solid var(--ma-accent-border);
+  color: var(--ma-accent-bright);
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 28px 0 14px;
+  gap: 12px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.btn-primary {
+  background: var(--ma-accent);
+  color: #07120d;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-primary:hover {
+  background: var(--ma-accent-bright);
+}
+
+.btn-secondary {
+  background: var(--ma-surface-elevated);
+  color: var(--ma-text);
+  border: 1px solid var(--ma-border);
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.grid-books {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.grid-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  background: var(--ma-surface);
+  border: 1px solid var(--ma-border);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.card-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.card-meta {
+  color: var(--ma-text-muted);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.new-book-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field label {
+  font-size: 13px;
+  color: var(--ma-text-muted);
+}
+
+.field input,
+.field select {
+  background: var(--ma-surface-elevated);
+  color: var(--ma-text);
+  border: 1px solid var(--ma-border);
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+
+.log-box {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #070a0e;
+  border: 1px solid var(--ma-border);
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  color: var(--ma-text-muted);
+}
