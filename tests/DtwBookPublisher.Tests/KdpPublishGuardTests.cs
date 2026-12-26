@@ -413,4 +413,14 @@ public sealed class KdpPublishGuardTests
         Assert.Equal(109.20m, csvSnap.TotalEstimatedRoyalty);
         Assert.Equal(2, csvSnap.Titles.Count);
     }
+
+    [Fact]
+    public void AppUpdateService_ComparesSemanticVersionsAccurately()
+    {
+        Assert.True(AppUpdateService.IsNewerVersion("v0.9.2", "0.9.1"));
+        Assert.True(AppUpdateService.IsNewerVersion("1.0.0", "0.9.9"));
+        Assert.False(AppUpdateService.IsNewerVersion("v0.9.1", "0.9.1"));
+        Assert.False(AppUpdateService.IsNewerVersion("v0.8.8", "0.9.1"));
+        Assert.False(AppUpdateService.IsNewerVersion("not-a-version", "0.9.1"));
+    }
 }

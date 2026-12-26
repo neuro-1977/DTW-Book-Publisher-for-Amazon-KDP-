@@ -107,6 +107,21 @@ interface GeminiAutofillProposal {
   rawResponse: string;
 }
 
+interface AppUpdateInfo {
+  checked: boolean;
+  currentVersion: string;
+  updateAvailable: boolean;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  assetName: string;
+  sizeBytes: number;
+  publishedAtUtc: string;
+  htmlUrl: string;
+  error: string;
+}
+
 interface ExtensionStatus {
   connected: boolean;
   extensionVersion: string;
@@ -296,6 +311,10 @@ export default function App() {
     tabCount: 0,
   });
   const [latestSales, setLatestSales] = useState<KdpSalesSnapshot | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateSavedPath, setUpdateSavedPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -310,6 +329,60 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'dark' ? '' : theme;
   }, [theme]);
+
+  async function handleCheckUpdates(manual = false) {
+    try {
+      const res = await fetch('/api/updates/check');
+      if (!res.ok) return;
+      const data: AppUpdateInfo = await res.json();
+      setUpdateInfo(data);
+      if (data.updateAvailable) {
+        setShowUpdateModal(true);
+      } else if (manual) {
+        setNotice({
+          text: data.checked
+            ? `You are on the latest version (v${data.currentVersion}).`
+            : `Could not check for updates right now (${data.error || 'offline'}).`,
+        });
+      }
+    } catch {
+      if (manual) {
+        setNotice({ text: 'Could not reach update check endpoint.', isError: true });
+      }
+    }
+  }
+
+  async function handleDownloadUpdate(destination: 'downloads' | 'desktop') {
+    if (!updateInfo) return;
+    setDownloadingUpdate(true);
+    setUpdateSavedPath('');
+    try {
+      const res = await fetch('/api/updates/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          destination,
+          downloadUrl: updateInfo.downloadUrl,
+          version: updateInfo.latestVersion,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || 'Could not download update.', isError: true });
+        return;
+      }
+      setUpdateSavedPath(data.savedPath || '');
+      setNotice({ text: data.message || `Update saved to ${data.savedPath}` });
+    } catch {
+      setNotice({ text: 'Update download failed.', isError: true });
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  }
+
+  useEffect(() => {
+    void handleCheckUpdates(false);
+  }, []);
 
   async function refreshAll(autoSelectFirst = false) {
     try {
@@ -1344,6 +1417,21 @@ export default function App() {
               CONNECT MY CHROME
             </button>
           )}
+          <button
+            type="button"
+            className={`pill ${updateInfo?.updateAvailable ? 'ok' : ''}`}
+            style={{ cursor: 'pointer' }}
+            title={
+              updateInfo?.updateAvailable
+                ? `New version v${updateInfo.latestVersion} available — click to download`
+                : `Version ${updateInfo?.currentVersion || '0.9.1'} — click to check for updates`
+            }
+            onClick={() =>
+              updateInfo?.updateAvailable ? setShowUpdateModal(true) : void handleCheckUpdates(true)
+            }
+          >
+            {updateInfo?.updateAvailable ? `UPDATE v${updateInfo.latestVersion}` : 'CHECK UPDATES'}
+          </button>
           <span className="pill amber">
             HARD STOP: {guard.safeTerminus.toUpperCase()}
           </span>
@@ -1389,6 +1477,102 @@ export default function App() {
       </header>
 
       {/* 3-Pane Sanctum Studio */}
+      {showUpdateModal && updateInfo?.updateAvailable && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="New Version Available"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(0, 0, 0, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            className="editorial-card"
+            style={{
+              maxWidth: 540,
+              width: '100%',
+              margin: 0,
+              border: '1px solid var(--accent-border)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.7)',
+            }}
+          >
+            <div className="hero-top">
+              <div>
+                <h2 className="editorial-card-title" style={{ fontSize: 20 }}>
+                  A New Version Is Available (v{updateInfo.latestVersion})
+                </h2>
+                <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                  You are currently running v{updateInfo.currentVersion}. Download the updated installer
+                  ({updateInfo.sizeBytes > 0 ? `${(updateInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : 'Windows Installer'})
+                  to your Downloads or Desktop folder — nothing launches automatically.
+                </p>
+              </div>
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <pre
+                style={{
+                  marginTop: 14,
+                  padding: 12,
+                  borderRadius: 8,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                  whiteSpace: 'pre-wrap',
+                  maxHeight: 160,
+                  overflowY: 'auto',
+                  fontSize: 13,
+                  lineHeight: 1.5,
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {updateInfo.releaseNotes}
+              </pre>
+            )}
+
+            {updateSavedPath && (
+              <div className="notice" style={{ marginTop: 12 }}>
+                Saved to: <strong>{updateSavedPath}</strong>. Close DTW Book Publisher and double-click
+                that file whenever you are ready to install the update.
+              </div>
+            )}
+
+            <div className="hero-actions" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={downloadingUpdate}
+                onClick={() => setShowUpdateModal(false)}
+              >
+                {updateSavedPath ? 'Close' : 'Remind Me Later'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={downloadingUpdate}
+                onClick={() => void handleDownloadUpdate('desktop')}
+              >
+                {downloadingUpdate ? 'Downloading...' : 'Save to Desktop'}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={downloadingUpdate}
+                onClick={() => void handleDownloadUpdate('downloads')}
+              >
+                {downloadingUpdate ? 'Downloading...' : 'Download to Downloads'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="studio-body">
         {/* LEFT RAIL — BOOKSHELF */}
         <aside className="pane">

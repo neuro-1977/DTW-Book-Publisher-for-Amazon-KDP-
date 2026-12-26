@@ -39,11 +39,14 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
+        const string appVersion = "0.9.1";
+
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
         builder.Services.AddSingleton<PersistentBrowserSession>();
         builder.Services.AddSingleton<BrowserExtensionBridgeService>();
         builder.Services.AddSingleton<KdpSalesService>();
+        builder.Services.AddSingleton(_ => new AppUpdateService(appVersion));
         builder.Services.AddSingleton<KdpAutomationService>();
         builder.Services.AddSingleton<GeminiPartnerService>();
 
@@ -61,12 +64,25 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.8.1",
+            version = appVersion,
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
             timestampUtc = DateTimeOffset.UtcNow
         }));
+
+        app.MapGet("/api/updates/check", async (AppUpdateService updater, CancellationToken ct) =>
+        {
+            var result = await updater.CheckForUpdateAsync(ct).ConfigureAwait(false);
+            return Results.Ok(result);
+        });
+
+        app.MapPost("/api/updates/download", async (UpdateDownloadRequest request, AppUpdateService updater, CancellationToken ct) =>
+        {
+            var dest = string.IsNullOrWhiteSpace(request.Destination) ? "downloads" : request.Destination;
+            var result = await updater.DownloadInstallerAsync(dest, request.DownloadUrl, request.Version, ct).ConfigureAwait(false);
+            return result.Ok ? Results.Ok(result) : Results.BadRequest(result);
+        });
 
         app.MapGet("/api/kdp/guard-status", (KdpDomSelectors selectors, ProjectStore store) => Results.Ok(new
         {
@@ -837,4 +853,5 @@ public static class Program
     private sealed record FinalPassRequest(BookProject? Project, string? ManuscriptText);
     private sealed record CaptureCoverRequest(BookProject? Project, string? Prompt, bool CaptureExistingOnly = false);
     private sealed record ExtensionHeartbeatRequest(string? Version, List<ExtensionTabSummary>? Tabs);
+    private sealed record UpdateDownloadRequest(string? Destination, string? DownloadUrl, string? Version);
 }

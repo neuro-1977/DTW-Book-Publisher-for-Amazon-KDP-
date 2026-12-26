@@ -7,7 +7,9 @@ param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
     [string]$MaUpdatesDir = "D:\MA-Updates",
-    [string]$OutputBaseName = "DTWBookPublisher-Setup-latest"
+    [string]$OutputBaseName = "DTWBookPublisher-Setup-latest",
+    [switch]$PublishRelease,
+    [string]$ReleaseNotes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -152,3 +154,37 @@ foreach ($t in $Timings) { Write-Host "  $t" -ForegroundColor Gray }
 Write-Host "`n[OK] Installer ready: $FinalDest" -ForegroundColor Green
 Write-Host "     Size:   $([math]::Round($DstInfo.Length / 1MB, 2)) MB ($($DstInfo.Length) bytes)" -ForegroundColor Green
 Write-Host "     SHA256: $DstHash" -ForegroundColor Green
+
+if ($PublishRelease) {
+    Write-Host "`n[6/6] Publishing GitHub Release v$Version for remote auto-update..." -ForegroundColor Yellow
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $gh) { throw "GitHub CLI (gh) not found — cannot publish release." }
+    $tag = "v$Version"
+    $versionedCopy = Join-Path $InstallerOutputDir "DTWBookPublisher-Setup-v$Version.exe"
+    Copy-Item -LiteralPath $FinalDest -Destination $versionedCopy -Force
+    $notesText = if (-not [string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+        $ReleaseNotes
+    } else {
+        "DTW Book Publisher v$Version`n`nSHA-256: ``$DstHash``"
+    }
+
+    Push-Location $RepoRoot
+    try {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $null = & gh release view $tag 2>&1
+        $exists = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prevEap
+        if ($exists) {
+            gh release upload $tag $versionedCopy --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+            gh release edit $tag --title "DTW Book Publisher $tag" --notes $notesText
+        } else {
+            gh release create $tag $versionedCopy --title "DTW Book Publisher $tag" --notes $notesText
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+        }
+        Write-Host "[OK] Published GitHub Release $tag (remote clients will now see the update popup)." -ForegroundColor Green
+    } finally {
+        Pop-Location
+    }
+}
