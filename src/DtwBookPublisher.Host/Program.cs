@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Serialization;
 using System.Windows.Forms;
 using DtwBookPublisher.Core.Models;
 using DtwBookPublisher.Core.Services;
@@ -32,6 +33,11 @@ public static class Program
 
         builder.WebHost.UseUrls(serverUrl);
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
+
+        builder.Services.ConfigureHttpJsonOptions(options =>
+        {
+            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+        });
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => new KdpDomSelectors());

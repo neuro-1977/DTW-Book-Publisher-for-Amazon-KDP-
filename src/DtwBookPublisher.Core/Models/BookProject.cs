@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DtwBookPublisher.Core.Models;
 
 /// <summary>
@@ -76,6 +78,7 @@ public sealed class AutomationGuardOptions
     public bool ExplicitProductionPublishConfirmed { get; set; }
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum KdpPipelineStage
 {
     Draft,

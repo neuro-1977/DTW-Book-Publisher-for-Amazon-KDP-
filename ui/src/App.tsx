@@ -221,7 +221,11 @@ export default function App() {
         openProject(saved);
         setNotice({ text: `Created local draft "${saved.metadata.title}".` });
       } else {
-        setNotice({ text: 'Could not save new project to local host.', isError: true });
+        const errText = await res.text().catch(() => '');
+        setNotice({
+          text: `Could not save new project to local host (HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}).`,
+          isError: true,
+        });
       }
     } catch {
       setProjects((prev) => [fresh, ...prev]);

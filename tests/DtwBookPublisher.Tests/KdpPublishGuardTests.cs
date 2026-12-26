@@ -154,4 +154,40 @@ public sealed class KdpPublishGuardTests
         Assert.Equal(KdpPipelineStage.SavedAsDraft, result.FinalStage);
         Assert.Contains(result.Logs, entry => entry.Stage == "HardStopGuard" && entry.Message.Contains("NEVER clicked", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void BookProject_DeserializesStringStageFromReactUiPayload()
+    {
+        const string uiJson = """
+            {
+              "projectId": "11111111-1111-1111-1111-111111111111",
+              "format": "ebook",
+              "metadata": {
+                "language": "English",
+                "title": "The Lantern at Moor's Edge (Test Draft)",
+                "subtitle": "A Coastal Village Mystery",
+                "authorFirstName": "Auntie",
+                "authorLastName": "DTW",
+                "descriptionHtml": "<p>Test</p>",
+                "keywords": ["cozy mystery"],
+                "categories": ["Fiction > Mystery"],
+                "adultContent": false,
+                "aiDisclosure": { "text": "None", "images": "None", "translations": "None" }
+              },
+              "assets": { "manuscriptPath": "", "coverPath": "", "enableDrm": false },
+              "pricing": { "marketplace": "amazon.co.uk", "royaltyPlan": "70", "listPriceGbp": 2.99, "enrollKdpSelect": false },
+              "automation": { "stopBeforePublish": true, "dryRun": true, "explicitProductionPublishConfirmed": false },
+              "stage": "Draft",
+              "updatedAtUtc": "2026-12-26T00:00:00.000Z"
+            }
+            """;
+
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<BookProject>(
+            uiJson,
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.NotNull(parsed);
+        Assert.Equal(KdpPipelineStage.Draft, parsed!.Stage);
+        Assert.Equal("The Lantern at Moor's Edge (Test Draft)", parsed.Metadata.Title);
+    }
 }
