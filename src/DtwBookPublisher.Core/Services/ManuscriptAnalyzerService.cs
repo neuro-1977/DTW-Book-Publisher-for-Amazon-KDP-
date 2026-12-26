@@ -129,7 +129,14 @@ public static partial class ManuscriptAnalyzerService
         var paragraphs = text
             .Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries)
             .Select(p => p.Replace('\n', ' ').Trim())
-            .Where(p => p.Length >= 35 && !SectionHeadingRegex().IsMatch(p))
+            .Where(p =>
+                p.Length >= 50 &&
+                !SectionHeadingRegex().IsMatch(p) &&
+                !p.Contains("PROVENANCE", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("Doctrine Export", StringComparison.OrdinalIgnoreCase) &&
+                !p.Contains("{\"", StringComparison.Ordinal) &&
+                (p.Contains('.') || p.Contains('?') || p.Contains('!')))
             .ToList();
 
         var openingHook = paragraphs.FirstOrDefault() ?? "Every quiet place keeps a secret waiting for the right person to notice.";

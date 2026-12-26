@@ -371,4 +371,28 @@ public sealed class KdpPublishGuardTests
         Assert.Single(parsed.StoryBibleEntries);
         Assert.Equal("MERL", parsed.StoryBibleEntries[0].Name);
     }
+
+    [Fact]
+    public void CleanImportedManuscript_StripsExportMetadataHeadersAndStartsAtChapterOne()
+    {
+        const string dirtyExport = """
+            00:45 UTC Contents 1. The Price of Knowing Mostly Armless - Bookshelf Page 1
+
+            The Sanctum - Doctrine Export ANCHOR core-lore-bookshelf SOURCE core:lore:BOOKSHELF PROVENANCE {"author":"Rev","editorial_approved":true} FORM novel CANON TIER unrated EXPORT TEXT SHA-256 8D57CDD0536D8C86A702A3CC8DD4AB18BBE9A0E635A305ED48073AED4A0F63C9
+
+            Mostly Armless - Bookshelf Page 2
+
+            Chapter 1: The Market of Whispers
+
+            The slipstream did not look like a tunnel anymore; it looked like a throat contracting around something too big to swallow.
+            """;
+
+        var cleaned = ManuscriptService.CleanImportedManuscript(dirtyExport);
+
+        Assert.StartsWith("Chapter 1: The Market of Whispers", cleaned, StringComparison.Ordinal);
+        Assert.DoesNotContain("PROVENANCE", cleaned, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SHA-256", cleaned, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Bookshelf Page", cleaned, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("The slipstream did not look like a tunnel anymore", cleaned, StringComparison.Ordinal);
+    }
 }

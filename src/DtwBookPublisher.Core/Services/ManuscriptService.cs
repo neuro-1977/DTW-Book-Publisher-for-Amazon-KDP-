@@ -69,7 +69,7 @@ public static partial class ManuscriptService
                 $"Unsupported manuscript format '{ext}'. Supported formats: {string.Join(", ", SupportedReadExtensions)}.")
         };
 
-        var normalized = NormalizeExtractedText(text);
+        var normalized = CleanImportedManuscript(text);
         return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true);
     }
 
@@ -132,16 +132,212 @@ public static partial class ManuscriptService
     private static string ReadPdfText(string pdfPath)
     {
         using var document = PdfDocument.Open(pdfPath);
-        var pages = new List<string>(document.NumberOfPages);
+        var pageLineLists = new List<List<(string Text, double Top, double Height)>>(document.NumberOfPages);
+
         foreach (var page in document.GetPages())
         {
-            var pageText = page.Text;
-            if (!string.IsNullOrWhiteSpace(pageText))
+            var words = page.GetWords().ToList();
+            if (words.Count == 0) continue;
+
+            // Group words into visual lines using baseline Y proximity
+            var lines = new List<(double BaselineY, double Height, List<UglyToad.PdfPig.Content.Word> Words)>();
+            foreach (var word in words.OrderByDescending(w => w.BoundingBox.Bottom).ThenBy(w => w.BoundingBox.Left))
             {
-                pages.Add(pageText.Trim());
+                var y = word.BoundingBox.Bottom;
+                var h = Math.Max(6.0, word.BoundingBox.Height);
+                var matchedIdx = -1;
+                for (var i = 0; i < lines.Count; i++)
+                {
+                    if (Math.Abs(lines[i].BaselineY - y) <= Math.Max(3.0, lines[i].Height * 0.45))
+                    {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+
+                if (matchedIdx >= 0)
+                {
+                    lines[matchedIdx].Words.Add(word);
+                }
+                else
+                {
+                    lines.Add((y, h, [word]));
+                }
+            }
+
+            var pageLines = new List<(string Text, double Top, double Height)>();
+            foreach (var line in lines.OrderByDescending(l => l.BaselineY))
+            {
+                var sorted = line.Words.OrderBy(w => w.BoundingBox.Left).ToList();
+                var text = string.Join(" ", sorted.Select(w => w.Text.Trim()).Where(t => t.Length > 0));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    pageLines.Add((text, line.BaselineY, line.Height));
+                }
+            }
+
+            if (pageLines.Count > 0)
+            {
+                pageLineLists.Add(pageLines);
             }
         }
-        return string.Join("\n\n", pages);
+
+        // Detect repeating running headers/footers across pages (appearing on >= 30% of pages, min 2)
+        var edgeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (pageLineLists.Count >= 2)
+        {
+            foreach (var pl in pageLineLists)
+            {
+                var first = NormalizeEdgeHeaderKey(pl[0].Text);
+                var last = NormalizeEdgeHeaderKey(pl[^1].Text);
+                if (first.Length > 0) edgeCounts[first] = edgeCounts.TryGetValue(first, out var c1) ? c1 + 1 : 1;
+                if (last.Length > 0 && last != first) edgeCounts[last] = edgeCounts.TryGetValue(last, out var c2) ? c2 + 1 : 1;
+            }
+        }
+
+        var repeatThreshold = Math.Max(2, (int)Math.Ceiling(pageLineLists.Count * 0.3));
+        var repeatingEdges = edgeCounts
+            .Where(kv => kv.Value >= repeatThreshold)
+            .Select(kv => kv.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var outputPages = new List<string>();
+        foreach (var pl in pageLineLists)
+        {
+            var filtered = new List<(string Text, double Top, double Height)>();
+            for (var i = 0; i < pl.Count; i++)
+            {
+                var line = pl[i];
+                var isEdge = i == 0 || i == pl.Count - 1;
+                if (isEdge && (repeatingEdges.Contains(NormalizeEdgeHeaderKey(line.Text)) || IsPageNumberOrFooterLine(line.Text)))
+                {
+                    continue;
+                }
+                filtered.Add(line);
+            }
+
+            if (filtered.Count == 0) continue;
+
+            // Compute median vertical gap between consecutive lines to preserve real paragraph breaks
+            var gaps = new List<double>();
+            for (var i = 1; i < filtered.Count; i++)
+            {
+                var gap = filtered[i - 1].Top - filtered[i].Top;
+                if (gap > 2 && gap < 80) gaps.Add(gap);
+            }
+            gaps.Sort();
+            var normalGap = gaps.Count > 0 ? gaps[gaps.Count / 2] : 14.0;
+            var paraThreshold = Math.Max(normalGap * 1.45, 16.0);
+
+            var sb = new StringBuilder();
+            for (var i = 0; i < filtered.Count; i++)
+            {
+                var text = filtered[i].Text;
+                if (i == 0)
+                {
+                    sb.Append(text);
+                    continue;
+                }
+
+                var gap = filtered[i - 1].Top - filtered[i].Top;
+                var isHeading = ChapterStartLineRegex().IsMatch(text) || ChapterStartLineRegex().IsMatch(filtered[i - 1].Text);
+                if (gap >= paraThreshold || isHeading)
+                {
+                    sb.Append("\n\n").Append(text);
+                }
+                else if (filtered[i - 1].Text.EndsWith('-'))
+                {
+                    // Rejoin hyphenated line-wrap cleanly
+                    sb.Length -= 1;
+                    sb.Append(text);
+                }
+                else
+                {
+                    sb.Append(' ').Append(text);
+                }
+            }
+
+            outputPages.Add(sb.ToString());
+        }
+
+        return string.Join("\n\n", outputPages);
+    }
+
+    private static string NormalizeEdgeHeaderKey(string line)
+    {
+        var stripped = PageNumberTokenRegex().Replace(line.Trim(), "#");
+        return stripped.Trim();
+    }
+
+    private static bool IsPageNumberOrFooterLine(string line)
+    {
+        var trimmed = line.Trim();
+        if (trimmed.Length == 0) return true;
+        if (PurePageLineRegex().IsMatch(trimmed)) return true;
+        if (trimmed.Contains("Bookshelf", StringComparison.OrdinalIgnoreCase) && trimmed.Contains("Page", StringComparison.OrdinalIgnoreCase)) return true;
+        if (trimmed.Contains("UTC", StringComparison.OrdinalIgnoreCase) && trimmed.Contains("Contents", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Strips export/provenance metadata blocks, JSON headers, SHA-256 hashes, and TOC boilerplate
+    /// so the author's manuscript editor and blurb analyzer see clean story prose only.
+    /// </summary>
+    public static string CleanImportedManuscript(string text)
+    {
+        var normalized = NormalizeExtractedText(text);
+        if (string.IsNullOrWhiteSpace(normalized)) return string.Empty;
+
+        // Remove inline JSON provenance / metadata blobs and export hash blocks
+        var paragraphs = normalized
+            .Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Trim())
+            .Where(p => p.Length > 0 && !IsBoilerplateOrMetadataParagraph(p))
+            .ToList();
+
+        if (paragraphs.Count == 0)
+        {
+            return normalized;
+        }
+
+        // If a clear Chapter 1 / Prologue appears near the top after non-prose front-matter, trim to story start
+        var searchLimit = Math.Min(paragraphs.Count, 12);
+        for (var i = 1; i < searchLimit; i++)
+        {
+            if (ChapterStartLineRegex().IsMatch(paragraphs[i]))
+            {
+                var priorText = string.Join(" ", paragraphs.Take(i));
+                var looksLikeFrontMatter =
+                    priorText.Contains("Contents", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("Doctrine Export", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("Bookshelf", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("PROVENANCE", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("An original novel by", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Length < 400;
+
+                if (looksLikeFrontMatter)
+                {
+                    paragraphs = paragraphs.Skip(i).ToList();
+                    break;
+                }
+            }
+        }
+
+        return string.Join("\n\n", paragraphs).Trim();
+    }
+
+    private static bool IsBoilerplateOrMetadataParagraph(string p)
+    {
+        if (IsPageNumberOrFooterLine(p)) return true;
+        if (p.Contains("PROVENANCE", StringComparison.OrdinalIgnoreCase) && p.Contains('{')) return true;
+        if (p.Contains("ANCHOR", StringComparison.Ordinal) && p.Contains("SOURCE", StringComparison.Ordinal)) return true;
+        if (p.Contains("EXPORT TEXT SHA-256", StringComparison.OrdinalIgnoreCase)) return true;
+        if (p.Contains("CANON TIER", StringComparison.OrdinalIgnoreCase) && p.Contains("FORM", StringComparison.OrdinalIgnoreCase)) return true;
+        if (p.Contains("The Sanctum - Doctrine Export", StringComparison.OrdinalIgnoreCase)) return true;
+        if (p.StartsWith('{') && p.EndsWith('}') && p.Contains("\":", StringComparison.Ordinal)) return true;
+        if (HexHashRegex().IsMatch(p) && p.Length < 220) return true;
+        return false;
     }
 
     private static string ReadDocxText(string docxPath)
@@ -353,4 +549,16 @@ public static partial class ManuscriptService
 
     [GeneratedRegex(@"\n{3,}")]
     private static partial Regex MultiBlankLinesRegex();
+
+    [GeneratedRegex(@"\b(?:page\s*)?\d+\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PageNumberTokenRegex();
+
+    [GeneratedRegex(@"^(?:page\s*\d+(?:\s*of\s*\d+)?|\d{1,4})$", RegexOptions.IgnoreCase)]
+    private static partial Regex PurePageLineRegex();
+
+    [GeneratedRegex(@"^(?:chapter\s+(?:\d+|[a-z]+)|prologue|epilogue|part\s+(?:\d+|[a-z]+))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ChapterStartLineRegex();
+
+    [GeneratedRegex(@"\b[0-9a-fA-F]{32,64}\b")]
+    private static partial Regex HexHashRegex();
 }
