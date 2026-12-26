@@ -1,6 +1,9 @@
 using System.IO.Compression;
+using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using UglyToad.PdfPig;
 
 namespace DtwBookPublisher.Core.Services;
 
@@ -12,13 +15,20 @@ public sealed record ManuscriptDocument(
     bool ExistsOnDisk);
 
 /// <summary>
-/// Native C#/.NET manuscript reader and writer supporting Word (.docx via OpenXML ZIP)
-/// and plain text (.txt / .md) without external dependencies.
-/// Enforces public repo hygiene: refuses saving manuscripts inside any Git repository.
+/// Native C#/.NET multi-format manuscript reader and writer.
+/// Reads: .pdf, .docx, .epub, .odt, .rtf, .html, .htm, .txt, .md.
+/// Writes: KDP-ready Word .docx (or .txt/.md when editing plain text),
+/// enforcing public repo hygiene (never writes inside a Git working tree).
 /// </summary>
-public static class ManuscriptService
+public static partial class ManuscriptService
 {
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    private static readonly XNamespace OdtText = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+
+    public static readonly string[] SupportedReadExtensions =
+    [
+        ".pdf", ".docx", ".epub", ".odt", ".rtf", ".txt", ".md", ".html", ".htm"
+    ];
 
     public static string GetDefaultManuscriptsDirectory()
     {
@@ -48,12 +58,19 @@ public static class ManuscriptService
 
         var text = ext switch
         {
+            ".pdf" => ReadPdfText(fullPath),
             ".docx" => ReadDocxText(fullPath),
-            ".txt" or ".md" or ".rtf" => File.ReadAllText(fullPath, Encoding.UTF8),
-            _ => throw new NotSupportedException($"In-app editing supports .docx, .txt, and .md files (selected: '{ext}').")
+            ".epub" => ReadEpubText(fullPath),
+            ".odt" => ReadOdtText(fullPath),
+            ".rtf" => ReadRtfText(fullPath),
+            ".html" or ".htm" => ReadHtmlText(File.ReadAllText(fullPath, Encoding.UTF8)),
+            ".txt" or ".md" => File.ReadAllText(fullPath, Encoding.UTF8),
+            _ => throw new NotSupportedException(
+                $"Unsupported manuscript format '{ext}'. Supported formats: {string.Join(", ", SupportedReadExtensions)}.")
         };
 
-        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), text, CountWords(text), true);
+        var normalized = NormalizeExtractedText(text);
+        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true);
     }
 
     public static ManuscriptDocument Save(string filePath, string content)
@@ -79,6 +96,7 @@ public static class ManuscriptService
         }
         else
         {
+            // Convert read-only/source formats (.pdf, .epub, .odt, .rtf, .html) to a KDP-ready .docx without overwriting the original source.
             if (ext != ".docx")
             {
                 fullPath = Path.ChangeExtension(fullPath, ".docx");
@@ -109,6 +127,21 @@ public static class ManuscriptService
             }
         }
         return count;
+    }
+
+    private static string ReadPdfText(string pdfPath)
+    {
+        using var document = PdfDocument.Open(pdfPath);
+        var pages = new List<string>(document.NumberOfPages);
+        foreach (var page in document.GetPages())
+        {
+            var pageText = page.Text;
+            if (!string.IsNullOrWhiteSpace(pageText))
+            {
+                pages.Add(pageText.Trim());
+            }
+        }
+        return string.Join("\n\n", pages);
     }
 
     private static string ReadDocxText(string docxPath)
@@ -144,6 +177,79 @@ public static class ManuscriptService
         }
 
         return string.Join("\n\n", paragraphs);
+    }
+
+    private static string ReadEpubText(string epubPath)
+    {
+        using var archive = ZipFile.OpenRead(epubPath);
+        var htmlEntries = archive.Entries
+            .Where(e =>
+                e.FullName.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) ||
+                e.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
+                e.FullName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var chapters = new List<string>();
+        foreach (var entry in htmlEntries)
+        {
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+            var extracted = ReadHtmlText(reader.ReadToEnd());
+            if (!string.IsNullOrWhiteSpace(extracted))
+            {
+                chapters.Add(extracted);
+            }
+        }
+
+        return string.Join("\n\n", chapters);
+    }
+
+    private static string ReadOdtText(string odtPath)
+    {
+        using var archive = ZipFile.OpenRead(odtPath);
+        var entry = archive.GetEntry("content.xml")
+            ?? throw new InvalidDataException("Invalid .odt file: missing content.xml.");
+
+        using var stream = entry.Open();
+        var doc = XDocument.Load(stream);
+        var paragraphs = doc.Descendants()
+            .Where(el => el.Name == OdtText + "p" || el.Name == OdtText + "h")
+            .Select(el => el.Value.Trim())
+            .Where(s => s.Length > 0);
+
+        return string.Join("\n\n", paragraphs);
+    }
+
+    private static string ReadRtfText(string rtfPath)
+    {
+        var raw = File.ReadAllText(rtfPath, Encoding.UTF8);
+        // Strip header groups like fonttbl/colortbl/stylesheet, convert \par to paragraph breaks, and strip control words.
+        var stripped = RtfSkipGroupsRegex().Replace(raw, string.Empty);
+        stripped = RtfParRegex().Replace(stripped, "\n\n");
+        stripped = RtfHexRegex().Replace(stripped, m =>
+        {
+            var code = Convert.ToInt32(m.Groups[1].Value, 16);
+            return ((char)code).ToString();
+        });
+        stripped = RtfControlWordRegex().Replace(stripped, string.Empty);
+        stripped = stripped.Replace("{", string.Empty).Replace("}", string.Empty);
+        return stripped;
+    }
+
+    private static string ReadHtmlText(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return string.Empty;
+        var noScripts = HtmlScriptStyleRegex().Replace(html, string.Empty);
+        var withBreaks = HtmlBlockBreakRegex().Replace(noScripts, "\n\n");
+        var plain = HtmlTagRegex().Replace(withBreaks, string.Empty);
+        return WebUtility.HtmlDecode(plain);
+    }
+
+    private static string NormalizeExtractedText(string text)
+    {
+        var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace("\r", "\n");
+        normalized = MultiBlankLinesRegex().Replace(normalized, "\n\n");
+        return normalized.Trim();
     }
 
     private static void WriteDocxText(string docxPath, string normalizedContent)
@@ -223,4 +329,28 @@ public static class ManuscriptService
         using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         writer.Write(content);
     }
+
+    [GeneratedRegex(@"\{\\(?:fonttbl|colortbl|stylesheet|info|pict|header|footer)[^{}]*\}", RegexOptions.IgnoreCase)]
+    private static partial Regex RtfSkipGroupsRegex();
+
+    [GeneratedRegex(@"\\par\b\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex RtfParRegex();
+
+    [GeneratedRegex(@"\\'([0-9a-fA-F]{2})")]
+    private static partial Regex RtfHexRegex();
+
+    [GeneratedRegex(@"\\[a-zA-Z]+-?\d*\s?")]
+    private static partial Regex RtfControlWordRegex();
+
+    [GeneratedRegex(@"<(script|style)[^>]*>[\s\S]*?</\1>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlScriptStyleRegex();
+
+    [GeneratedRegex(@"</?(?:p|div|br|h[1-6]|li|section|article)[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlBlockBreakRegex();
+
+    [GeneratedRegex(@"<[^>]+>")]
+    private static partial Regex HtmlTagRegex();
+
+    [GeneratedRegex(@"\n{3,}")]
+    private static partial Regex MultiBlankLinesRegex();
 }

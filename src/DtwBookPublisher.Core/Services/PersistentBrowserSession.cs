@@ -157,29 +157,42 @@ public sealed class PersistentBrowserSession : IAsyncDisposable
 
     private static async Task<IBrowserContext> LaunchContextAsync(IPlaywright playwright, string profileDir)
     {
-        try
+        var downloadsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DtwBookPublisher",
+            "downloads");
+        Directory.CreateDirectory(downloadsDir);
+
+        string?[] channels = ["chrome", "msedge", null];
+        Exception? lastError = null;
+
+        foreach (var channel in channels)
         {
-            return await playwright.Chromium.LaunchPersistentContextAsync(
-                profileDir,
-                new BrowserTypeLaunchPersistentContextOptions
+            try
+            {
+                var options = new BrowserTypeLaunchPersistentContextOptions
                 {
                     Headless = false,
-                    Channel = "chrome",
-                    SlowMo = 150,
+                    SlowMo = 120,
+                    AcceptDownloads = true,
+                    DownloadsPath = downloadsDir,
                     ViewportSize = ViewportSize.NoViewport
-                }).ConfigureAwait(false);
-        }
-        catch
-        {
-            return await playwright.Chromium.LaunchPersistentContextAsync(
-                profileDir,
-                new BrowserTypeLaunchPersistentContextOptions
+                };
+                if (!string.IsNullOrWhiteSpace(channel))
                 {
-                    Headless = false,
-                    SlowMo = 150,
-                    ViewportSize = ViewportSize.NoViewport
-                }).ConfigureAwait(false);
+                    options.Channel = channel;
+                }
+                return await playwright.Chromium.LaunchPersistentContextAsync(profileDir, options).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+            }
         }
+
+        throw new InvalidOperationException(
+            $"No supported Chromium browser (Chrome, Edge, or Playwright Chromium) could be launched: {lastError?.Message}",
+            lastError);
     }
 
     private async Task DisposeContextNoLockAsync()

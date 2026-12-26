@@ -44,6 +44,7 @@
   font-size: 14px;
   color: var(--text-primary);
   background: var(--bg-void);
+  color-scheme: dark;
 }
 
 :root[data-theme='gold'] {
@@ -104,6 +105,66 @@
   --sem-error: #b91c1c;
   --sem-error-bg: rgba(185, 28, 28, 0.1);
   --sem-error-border: rgba(185, 28, 28, 0.35);
+  color-scheme: light;
+}
+
+/* Sleek native-dark custom scrollbars (no white Windows scrollbars) */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+:root[data-theme='paper'] ::-webkit-scrollbar-thumb {
+  background: rgba(24, 29, 38, 0.22);
+}
+
+.win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.win-btn {
+  width: 30px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.win-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.win-btn.close:hover {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
 }
 
 * {

@@ -59,7 +59,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.5.0",
+            version = "0.6.1",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
@@ -250,6 +250,71 @@ public static class Program
             }
         });
 
+        app.MapPost("/api/window/drag", () =>
+        {
+            activeWindow?.BeginNativeDrag();
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/window/minimize", () =>
+        {
+            activeWindow?.MinimizeWindow();
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/window/maximize", () =>
+        {
+            activeWindow?.ToggleMaximizeWindow();
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/window/close", () =>
+        {
+            activeWindow?.CloseWindow();
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/gemini/capture-cover", async (CaptureCoverRequest request, GeminiPartnerService partner, ProjectStore store, CancellationToken ct) =>
+        {
+            var project = request.Project ?? new BookProject();
+            var prompt = request.CaptureExistingOnly
+                ? null
+                : (string.IsNullOrWhiteSpace(request.Prompt)
+                    ? GeminiPromptCatalog.Render("cover-concept-main", project)
+                    : request.Prompt);
+
+            var result = await partner.GenerateOrCaptureCoverAsync(
+                project,
+                prompt,
+                request.CaptureExistingOnly,
+                cancellationToken: ct).ConfigureAwait(false);
+
+            if (result.Succeeded && !string.IsNullOrWhiteSpace(result.SavedCoverPath) && !string.IsNullOrWhiteSpace(project.ProjectId))
+            {
+                project.Assets.CoverPath = result.SavedCoverPath;
+                store.SaveProject(project);
+            }
+
+            return Results.Ok(result);
+        });
+
+        app.MapPost("/api/gemini/autofill-from-manuscript", async (FinalPassRequest request, GeminiPartnerService partner, CancellationToken ct) =>
+        {
+            var project = request.Project ?? new BookProject();
+            var text = request.ManuscriptText;
+            if (string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath))
+            {
+                try
+                {
+                    text = ManuscriptService.Load(project.Assets.ManuscriptPath).Content;
+                }
+                catch { }
+            }
+
+            var proposal = await partner.AskAndCaptureAutofillAsync(project, text ?? string.Empty, cancellationToken: ct).ConfigureAwait(false);
+            return Results.Ok(proposal);
+        });
+
         app.MapPost("/api/gemini/final-editorial-pass", async (FinalPassRequest request, GeminiPartnerService partner, CancellationToken ct) =>
         {
             var prompt = GeminiPromptCatalog.RenderFinalEditorialPassPrompt(request.Project, request.ManuscriptText);
@@ -295,8 +360,8 @@ public static class Program
             var isCover = string.Equals(request.Kind, "cover", StringComparison.OrdinalIgnoreCase);
             var title = isCover ? "Select Book Cover Image" : "Select Book Manuscript";
             var filter = isCover
-                ? "Cover Images (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp|All Files (*.*)|*.*"
-                : "Manuscript Files (*.docx;*.doc;*.epub;*.rtf;*.pdf;*.txt)|*.docx;*.doc;*.epub;*.rtf;*.pdf;*.txt|All Files (*.*)|*.*";
+                ? "Cover Images (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp|All Files (*.*)|*.*"
+                : "Manuscript Files (*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm)|*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm|All Files (*.*)|*.*";
 
             var selectedPath = await activeWindow.PickLocalFileAsync(title, filter).ConfigureAwait(false);
             return Results.Ok(new
@@ -424,4 +489,5 @@ public static class Program
     private sealed record AnalyzeManuscriptRequest(string? Content, BookProject? Project);
     private sealed record WarmupSessionRequest(string? Mode, BookProject? Project);
     private sealed record FinalPassRequest(BookProject? Project, string? ManuscriptText);
+    private sealed record CaptureCoverRequest(BookProject? Project, string? Prompt, bool CaptureExistingOnly = false);
 }

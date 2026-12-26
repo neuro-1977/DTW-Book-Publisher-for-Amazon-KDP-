@@ -80,6 +80,21 @@ interface ManuscriptAnalysisResult {
   candidateNames: string[];
 }
 
+interface GeminiAutofillProposal {
+  succeeded: boolean;
+  capturedFromGemini: boolean;
+  message: string;
+  suggestedTitle: string;
+  suggestedSubtitle: string;
+  suggestedAuthorFirstName: string;
+  suggestedAuthorLastName: string;
+  blurbOptions: BlurbOption[];
+  suggestedKeywords: string[];
+  suggestedCategories: string[];
+  storyBibleEntries: StoryBibleEntry[];
+  rawResponse: string;
+}
+
 interface GuardStatus {
   stopBeforePublish: boolean;
   dryRun: boolean;
@@ -221,6 +236,12 @@ export default function App() {
     text: string;
   }>({ start: 0, end: 0, text: '' });
   const [analysis, setAnalysis] = useState<ManuscriptAnalysisResult | null>(null);
+  const [autofillProposal, setAutofillProposal] = useState<GeminiAutofillProposal | null>(null);
+  const [editedProposalBlurb, setEditedProposalBlurb] = useState<string>('');
+  const [editedProposalSubtitle, setEditedProposalSubtitle] = useState<string>('');
+  const [editedProposalKeywords, setEditedProposalKeywords] = useState<string>('');
+  const [editedProposalCategories, setEditedProposalCategories] = useState<string>('');
+  const [selectedBibleIds, setSelectedBibleIds] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -282,6 +303,7 @@ export default function App() {
     setManuscriptText('');
     setManuscriptSelection({ start: 0, end: 0, text: '' });
     setAnalysis(null);
+    setAutofillProposal(null);
     setCoverDims(null);
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
@@ -419,6 +441,162 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleAutoFillWithGemini() {
+    if (!draft) return;
+    if (!manuscriptText.trim() && !draft.assets.manuscriptPath.trim()) {
+      setNotice({
+        text: 'Attach a manuscript (.pdf, .docx, .epub, .txt, etc.) or type text first so Gemini can read it and fill in the blanks.',
+        isError: true,
+      });
+      return;
+    }
+
+    setBusy(true);
+    setNotice({
+      text: 'Asking Gemini to read your manuscript and capture structured suggestions (blurb options, keywords, categories & Story Bible)...',
+    });
+    try {
+      const res = await fetch('/api/gemini/autofill-from-manuscript', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: draft, manuscriptText }),
+      });
+      const proposal: GeminiAutofillProposal = await res.json();
+      setAutofillProposal(proposal);
+      setEditedProposalBlurb(proposal.blurbOptions?.[0]?.blurbHtml || draft.metadata.descriptionHtml || '');
+      setEditedProposalSubtitle(proposal.suggestedSubtitle || draft.metadata.subtitle || '');
+      setEditedProposalKeywords((proposal.suggestedKeywords || []).join(', '));
+      setEditedProposalCategories((proposal.suggestedCategories || []).join('\n'));
+      const initialChecks: Record<string, boolean> = {};
+      for (const entry of proposal.storyBibleEntries || []) {
+        initialChecks[entry.id] = true;
+      }
+      setSelectedBibleIds(initialChecks);
+
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: proposal.capturedFromGemini ? 'GeminiCapture' : 'LocalFallback',
+          message: proposal.message,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({ text: proposal.message, isError: !proposal.succeeded });
+    } catch {
+      setNotice({ text: 'Could not reach Gemini Auto-Fill service.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyAutofillProposal() {
+    if (!draft || !autofillProposal) return;
+
+    const chosenBible = (autofillProposal.storyBibleEntries || []).filter(
+      (e) => selectedBibleIds[e.id] !== false
+    );
+    const existingNames = new Set((draft.storyBible ?? []).map((e) => e.name.toLowerCase()));
+    const mergedBible = [
+      ...(draft.storyBible ?? []),
+      ...chosenBible.filter((e) => !existingNames.has(e.name.toLowerCase())),
+    ];
+
+    const updatedDraft: BookProject = {
+      ...draft,
+      metadata: {
+        ...draft.metadata,
+        title: draft.metadata.title.trim() ? draft.metadata.title : autofillProposal.suggestedTitle,
+        subtitle: editedProposalSubtitle.trim(),
+        authorFirstName: draft.metadata.authorFirstName.trim()
+          ? draft.metadata.authorFirstName
+          : autofillProposal.suggestedAuthorFirstName,
+        authorLastName: draft.metadata.authorLastName.trim()
+          ? draft.metadata.authorLastName
+          : autofillProposal.suggestedAuthorLastName,
+        descriptionHtml: editedProposalBlurb.trim(),
+        keywords: editedProposalKeywords
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+          .slice(0, 7),
+        categories: editedProposalCategories
+          .split('\n')
+          .map((c) => c.trim())
+          .filter(Boolean)
+          .slice(0, 3),
+      },
+      storyBible: mergedBible,
+    };
+
+    setDraft(updatedDraft);
+    setKeywordsText(updatedDraft.metadata.keywords.join(', '));
+    setCategoriesText(updatedDraft.metadata.categories.join('\n'));
+    setAutofillProposal(null);
+
+    await fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updatedDraft),
+    }).catch(() => {});
+    await refreshAll();
+    setNotice({
+      text: 'Applied your selected & edited Gemini suggestions to Details and Story Bible — saved locally.',
+    });
+  }
+
+  async function handleCaptureCoverFromGemini(captureExistingOnly: boolean, customPrompt?: string) {
+    if (!draft) return;
+    setBusy(true);
+    setNotice({
+      text: captureExistingOnly
+        ? 'Capturing latest generated image from your open Gemini tab...'
+        : 'Sending cover art prompt to Gemini and waiting to auto-capture the generated image...',
+    });
+    try {
+      const res = await fetch('/api/gemini/capture-cover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: draft,
+          prompt: customPrompt || '',
+          captureExistingOnly,
+        }),
+      });
+      const data = await res.json();
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'CoverCapture',
+          message: data.message || 'Gemini cover capture finished.',
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      if (data.succeeded && data.savedCoverPath) {
+        setCoverDims(null);
+        const updatedDraft: BookProject = {
+          ...draft,
+          assets: { ...draft.assets, coverPath: data.savedCoverPath },
+        };
+        setDraft(updatedDraft);
+        void checkLocalFile(data.savedCoverPath, setCoverInfo);
+        await refreshAll();
+        setNotice({ text: data.message });
+      } else {
+        setNotice({ text: data.message || 'Could not capture cover from Gemini.', isError: true });
+      }
+    } catch {
+      setNotice({ text: 'Could not reach Gemini Cover Capture service.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleWindowAction(action: 'drag' | 'minimize' | 'maximize' | 'close') {
+    void fetch(`/api/window/${action}`, { method: 'POST' }).catch(() => {});
   }
 
   async function handleFinalEditorialPass() {
@@ -885,8 +1063,18 @@ export default function App() {
 
   return (
     <div className="studio-root">
-      {/* Top Sanctum Command Ribbon */}
-      <header className="studio-topbar">
+      {/* Top Frameless Native Dark Command Ribbon */}
+      <header
+        className="studio-topbar"
+        onMouseDown={(e) => {
+          if ((e.target as HTMLElement).closest('button, input, select')) return;
+          if (e.button === 0) handleWindowAction('drag');
+        }}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('button, input, select')) return;
+          handleWindowAction('maximize');
+        }}
+      >
         <div className="topbar-brand">
           <img
             src="/favicon.png"
@@ -919,6 +1107,32 @@ export default function App() {
                 {t.charAt(0).toUpperCase() + t.slice(1)}
               </button>
             ))}
+          </div>
+          <div className="win-controls" aria-label="Window Controls">
+            <button
+              type="button"
+              className="win-btn"
+              title="Minimize"
+              onClick={() => handleWindowAction('minimize')}
+            >
+              —
+            </button>
+            <button
+              type="button"
+              className="win-btn"
+              title="Maximize / Restore"
+              onClick={() => handleWindowAction('maximize')}
+            >
+              □
+            </button>
+            <button
+              type="button"
+              className="win-btn close"
+              title="Close"
+              onClick={() => handleWindowAction('close')}
+            >
+              ×
+            </button>
           </div>
         </div>
       </header>
@@ -1048,6 +1262,14 @@ export default function App() {
                     type="button"
                     className="btn-secondary"
                     disabled={busy}
+                    onClick={() => void handleAutoFillWithGemini()}
+                  >
+                    Auto-Fill Book (Gemini)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
                     onClick={() => void handleSaveDraft()}
                   >
                     Save Draft
@@ -1117,6 +1339,134 @@ export default function App() {
                 {notice && (
                   <div className={`notice-bar ${notice.isError ? 'error' : ''}`} role="status">
                     {notice.text}
+                  </div>
+                )}
+
+                {autofillProposal && (
+                  <div className="editorial-card" style={{ borderLeftColor: 'var(--sem-violet)' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div>
+                        <h2 className="editorial-card-title">
+                          {autofillProposal.capturedFromGemini
+                            ? 'Captured Gemini Suggestions — Pick, Edit & Apply'
+                            : 'Manuscript Auto-Fill Suggestions — Pick, Edit & Apply'}
+                        </h2>
+                        <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                          Choose a blurb option, tweak any text you like, and apply everything in one
+                          click.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setAutofillProposal(null)}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+
+                    <div className="catalog-grid">
+                      {autofillProposal.blurbOptions.map((opt) => (
+                        <button
+                          key={opt.style}
+                          type="button"
+                          className={`catalog-card ${editedProposalBlurb === opt.blurbHtml ? 'selected' : ''}`}
+                          onClick={() => setEditedProposalBlurb(opt.blurbHtml)}
+                        >
+                          <span className="pill violet" style={{ alignSelf: 'flex-start' }}>
+                            {opt.label}
+                          </span>
+                          <span className="catalog-card-summary">
+                            {opt.blurbHtml.replace(/<[^>]+>/g, ' ').trim()}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid-form">
+                      <div className="field full">
+                        <label htmlFor="prop-blurb">Selected Blurb (Editable)</label>
+                        <textarea
+                          id="prop-blurb"
+                          value={editedProposalBlurb}
+                          onChange={(e) => setEditedProposalBlurb(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="prop-sub">Suggested Subtitle (Editable)</label>
+                        <input
+                          id="prop-sub"
+                          value={editedProposalSubtitle}
+                          onChange={(e) => setEditedProposalSubtitle(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="prop-kw">Suggested 7 Keywords (Editable)</label>
+                        <input
+                          id="prop-kw"
+                          value={editedProposalKeywords}
+                          onChange={(e) => setEditedProposalKeywords(e.target.value)}
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="prop-cat">Suggested Categories (Editable, one per line)</label>
+                        <textarea
+                          id="prop-cat"
+                          style={{ minHeight: 70 }}
+                          value={editedProposalCategories}
+                          onChange={(e) => setEditedProposalCategories(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    {autofillProposal.storyBibleEntries.length > 0 && (
+                      <div style={{ marginTop: 10 }}>
+                        <div className="pane-label" style={{ marginBottom: 6 }}>
+                          Story Bible Entries to Import
+                        </div>
+                        <div className="pill-row">
+                          {autofillProposal.storyBibleEntries.map((entry) => (
+                            <label
+                              key={entry.id}
+                              className="pill"
+                              style={{ cursor: 'pointer', userSelect: 'none' }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedBibleIds[entry.id] !== false}
+                                onChange={(e) =>
+                                  setSelectedBibleIds({
+                                    ...selectedBibleIds,
+                                    [entry.id]: e.target.checked,
+                                  })
+                                }
+                              />
+                              <span>
+                                [{entry.kind}] {entry.name}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="hero-actions" style={{ marginTop: 14 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => void handleApplyAutofillProposal()}
+                      >
+                        Apply Selected &amp; Save Book
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1336,7 +1686,7 @@ export default function App() {
                       <div className="grid-form">
                         <div className="field full">
                           <label htmlFor="manuscript-path">
-                            Manuscript File (.docx, .txt, .md, .epub, .pdf)
+                            Manuscript File (.pdf, .docx, .epub, .odt, .rtf, .txt, .md, .html)
                           </label>
                           <div className="file-row">
                             <input
@@ -1392,14 +1742,19 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              className="btn-secondary"
-                              onClick={() => {
-                                setCatalogFilter('Cover Art');
-                                setSelectedPromptId('cover-concept-main');
-                                setEditorTab('gemini');
-                              }}
+                              className="btn-primary"
+                              disabled={busy}
+                              onClick={() => void handleCaptureCoverFromGemini(false)}
                             >
-                              Generate in Gemini →
+                              Generate &amp; Capture Cover (Gemini)
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={busy}
+                              onClick={() => void handleCaptureCoverFromGemini(true)}
+                            >
+                              Capture Latest Image
                             </button>
                           </div>
                           {coverInfo && (
@@ -1443,11 +1798,12 @@ export default function App() {
                       >
                         <div>
                           <h2 className="editorial-card-title">
-                            In-App Manuscript Editor (.docx / .txt)
+                            In-App Manuscript Editor (.pdf / .docx / .epub / .odt / .rtf / .txt / .html)
                           </h2>
                           <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
-                            Write or edit directly here and save to a KDP-ready Word{' '}
-                            <code>.docx</code> ({manuscriptWordCount.toLocaleString()} words).
+                            Import from PDF, Word, EPUB, ODT, RTF, HTML, or text — edit directly and
+                            save as a KDP-ready Word <code>.docx</code> (
+                            {manuscriptWordCount.toLocaleString()} words).
                           </p>
                         </div>
                         <div className="hero-actions">
@@ -2006,7 +2362,23 @@ export default function App() {
                         disabled={busy || !renderedPrompt.trim()}
                         onClick={() => void handleOpenGeminiPartner()}
                       >
-                        Open Gemini (gemini.google.com) &amp; Prefill Prompt
+                        Open Gemini &amp; Prefill Prompt
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busy || !renderedPrompt.trim()}
+                        onClick={() => void handleCaptureCoverFromGemini(false, renderedPrompt)}
+                      >
+                        Send &amp; Auto-Capture Cover Image
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleCaptureCoverFromGemini(true)}
+                      >
+                        Capture Latest Image from Gemini
                       </button>
                       <button
                         type="button"

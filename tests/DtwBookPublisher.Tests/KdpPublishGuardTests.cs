@@ -281,4 +281,94 @@ public sealed class KdpPublishGuardTests
         Assert.Contains("FINAL PRE-SUBMISSION EDITORIAL PASS", finalPass, StringComparison.Ordinal);
         Assert.Contains("The Lantern at Moor's Edge", finalPass, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ManuscriptService_LoadsPdfRtfAndHtmlAndSavesEditedCopyAsDocx()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-multi-fmt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. Minimal valid 1-page PDF containing readable text
+            var pdfPath = Path.Combine(tempDir, "story.pdf");
+            const string minimalPdf =
+                "%PDF-1.4\n" +
+                "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+                "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+                "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n" +
+                "4 0 obj << /Length 49 >> stream\nBT /F1 12 Tf 72 720 Td (Harbour PDF Chapter One) Tj ET\nendstream endobj\n" +
+                "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n" +
+                "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000340 00000 n \n" +
+                "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n410\n%%EOF\n";
+            File.WriteAllText(pdfPath, minimalPdf, System.Text.Encoding.ASCII);
+
+            var pdfDoc = ManuscriptService.Load(pdfPath);
+            Assert.True(pdfDoc.ExistsOnDisk);
+            Assert.Equal("pdf", pdfDoc.Format);
+            Assert.Contains("Harbour PDF Chapter One", pdfDoc.Content, StringComparison.Ordinal);
+
+            // Saving edits from a PDF source produces a KDP-ready .docx without overwriting the PDF
+            var savedFromPdf = ManuscriptService.Save(pdfPath, pdfDoc.Content + "\n\nAdded paragraph.");
+            Assert.Equal("docx", savedFromPdf.Format);
+            Assert.EndsWith(".docx", savedFromPdf.FilePath, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(pdfPath));
+            Assert.True(File.Exists(savedFromPdf.FilePath));
+
+            // 2. RTF
+            var rtfPath = Path.Combine(tempDir, "notes.rtf");
+            File.WriteAllText(rtfPath, @"{\rtf1\ansi{\fonttbl\f0 Helvetica;}Chapter One\par The rain fell softly.}");
+            var rtfDoc = ManuscriptService.Load(rtfPath);
+            Assert.Contains("The rain fell softly.", rtfDoc.Content, StringComparison.Ordinal);
+
+            // 3. HTML
+            var htmlPath = Path.Combine(tempDir, "draft.html");
+            File.WriteAllText(htmlPath, "<html><body><h1>Prologue</h1><p>Salt &amp; lantern light.</p></body></html>");
+            var htmlDoc = ManuscriptService.Load(htmlPath);
+            Assert.Contains("Salt & lantern light.", htmlDoc.Content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void GeminiPartnerService_ParsesCapturedJsonAutofillResponse()
+    {
+        const string geminiReply = """
+            Here is your structured KDP metadata:
+            ```json
+            {
+              "title": "The Price of Knowing",
+              "subtitle": "A Skyplex Thriller",
+              "authorFirstName": "Captain",
+              "authorLastName": "Neuro",
+              "blurbOptions": [
+                { "style": "warm", "label": "Warm", "blurbHtml": "<p>Warm blurb.</p>" },
+                { "style": "hook", "label": "Hook", "blurbHtml": "<p>High-stakes hook.</p>" }
+              ],
+              "keywords": ["sci-fi thriller", "skyplex", "ai mystery"],
+              "categories": ["Science Fiction > Cyberpunk", "Thrillers > Technothrillers"],
+              "storyBible": [
+                { "kind": "Character", "name": "MERL", "role": "Historian", "disposition": "Dry-witted", "notes": "Co-owns Skyplex." }
+              ]
+            }
+            ```
+            """;
+
+        var project = new BookProject();
+        var fallback = ManuscriptAnalyzerService.Analyze("Chapter One", project);
+        var parsed = GeminiPartnerService.ParseAutofillProposal(geminiReply, project, fallback);
+
+        Assert.True(parsed.CapturedFromGemini);
+        Assert.Equal("A Skyplex Thriller", parsed.SuggestedSubtitle);
+        Assert.Equal(2, parsed.BlurbOptions.Count);
+        Assert.Equal(3, parsed.SuggestedKeywords.Count);
+        Assert.Equal(2, parsed.SuggestedCategories.Count);
+        Assert.Single(parsed.StoryBibleEntries);
+        Assert.Equal("MERL", parsed.StoryBibleEntries[0].Name);
+    }
 }
