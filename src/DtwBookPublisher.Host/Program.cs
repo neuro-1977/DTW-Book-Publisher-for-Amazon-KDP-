@@ -61,7 +61,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.8.0",
+            version = "0.8.1",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
@@ -258,8 +258,21 @@ public static class Program
             return Results.Ok(new { ok });
         });
 
-        app.MapPost("/api/extension/install-helper", () =>
+        app.MapPost("/api/extension/install-helper", (BrowserExtensionBridgeService bridge) =>
         {
+            if (bridge.IsConnected)
+            {
+                return Results.Ok(new
+                {
+                    ok = true,
+                    alreadyConnected = true,
+                    extensionFolder,
+                    message = "Your real Chrome is already connected via DTW Browser Bridge — no extra window needed."
+                });
+            }
+
+            var (userDataDir, profileDirectory) = ResolveActiveChromeProfile();
+            var opened = false;
             try
             {
                 var chromeCandidates = new[]
@@ -271,12 +284,21 @@ public static class Program
                 var chromeExe = chromeCandidates.FirstOrDefault(File.Exists);
                 if (!string.IsNullOrWhiteSpace(chromeExe))
                 {
+                    var args = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(userDataDir))
+                        args.Add($"--user-data-dir=\"{userDataDir}\"");
+                    if (!string.IsNullOrWhiteSpace(profileDirectory))
+                        args.Add($"--profile-directory=\"{profileDirectory}\"");
+                    args.Add("--new-tab");
+                    args.Add("chrome://extensions");
+
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = chromeExe,
-                        Arguments = "chrome://extensions",
+                        Arguments = string.Join(" ", args),
                         UseShellExecute = true
                     });
+                    opened = true;
                 }
             }
             catch { }
@@ -284,8 +306,12 @@ public static class Program
             return Results.Ok(new
             {
                 ok = true,
+                opened,
+                profileDirectory,
                 extensionFolder,
-                message = $"Opened chrome://extensions in your real Chrome. Turn on Developer Mode → Load unpacked → paste: {extensionFolder}"
+                message = opened
+                    ? $"Opened chrome://extensions as a new tab in your active Chrome ({profileDirectory}) and copied the extension folder to clipboard. Click Developer mode → Load unpacked → paste: {extensionFolder}"
+                    : $"Copied extension folder to clipboard. Open chrome://extensions in your existing Chrome, enable Developer mode → Load unpacked → paste: {extensionFolder}"
             });
         });
 
@@ -498,20 +524,24 @@ public static class Program
             }
         });
 
-        app.MapPost("/api/kdp/inspect-dom", async (KdpAutomationService automation, CancellationToken ct) =>
+        app.MapPost("/api/kdp/inspect-dom", async (BrowserExtensionBridgeService bridge, CancellationToken ct) =>
         {
-            try
+            if (!bridge.IsConnected)
             {
-                var result = await automation.InspectKdpDomAsync(cancellationToken: ct).ConfigureAwait(false);
-                return Results.Ok(result);
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    error = "Click 'Connect My Chrome' in the top bar first so DTW inspects your already-open, logged-in Chrome KDP tab (no separate Chrome window)."
+                });
             }
-            catch (Exception ex)
-            {
-                return Results.BadRequest(new { ok = false, error = ex.Message });
-            }
+
+            var res = await bridge.ExecuteJobAsync("kdp-inspect-dom", timeout: TimeSpan.FromSeconds(25), cancellationToken: ct).ConfigureAwait(false);
+            return res.Ok
+                ? Results.Ok(new { ok = true, message = res.Reply })
+                : Results.BadRequest(new { ok = false, error = res.Error });
         });
 
-        app.MapPost("/api/kdp/run-draft", async (BookProject project, KdpAutomationService automation, CancellationToken ct) =>
+        app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, CancellationToken ct) =>
         {
             // Always enforce StopBeforePublish = true on the local draft-run endpoint.
             project.Automation ??= new AutomationGuardOptions();
@@ -519,29 +549,52 @@ public static class Program
             project.Automation.DryRun = true;
             project.Automation.ExplicitProductionPublishConfirmed = false;
 
-            try
-            {
-                var result = await automation.RunUploadPipelineAsync(project, cancellationToken: ct).ConfigureAwait(false);
-                return Results.Ok(result);
-            }
-            catch (KdpPublishGuardException ex)
+            if (!bridge.IsConnected)
             {
                 return Results.BadRequest(new
                 {
                     ok = false,
                     guarded = true,
-                    error = ex.Message
+                    error = "Click 'Connect My Chrome' in the top bar first so DTW uses your ALREADY-OPEN, ALREADY-LOGGED-IN Chrome KDP tab (never opens a second Chrome window)."
                 });
             }
-            catch (Exception ex)
+
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                format = project.Format,
+                title = project.Metadata.Title,
+                subtitle = project.Metadata.Subtitle,
+                authorFirstName = project.Metadata.AuthorFirstName,
+                authorLastName = project.Metadata.AuthorLastName,
+                descriptionHtml = project.Metadata.DescriptionHtml,
+                keywords = project.Metadata.Keywords
+            });
+
+            var res = await bridge.ExecuteJobAsync("kdp-draft-run", prompt: payload, timeout: TimeSpan.FromSeconds(45), cancellationToken: ct).ConfigureAwait(false);
+            if (!res.Ok)
             {
                 return Results.BadRequest(new
                 {
                     ok = false,
-                    guarded = false,
-                    error = $"KDP browser automation paused: {ex.Message}"
+                    guarded = true,
+                    error = string.IsNullOrWhiteSpace(res.Error) ? "Could not drive your Chrome KDP tab." : res.Error
                 });
             }
+
+            var logs = new[]
+            {
+                new { timestampUtc = DateTimeOffset.UtcNow, stage = "HardStopGuard", message = "StopBeforePublish=true enforced inside your real Chrome KDP tab — Publish will never be clicked.", isGuardEvent = true },
+                new { timestampUtc = DateTimeOffset.UtcNow, stage = "KdpChromeBridge", message = res.Reply, isGuardEvent = false }
+            };
+
+            return Results.Ok(new
+            {
+                ok = true,
+                succeeded = true,
+                stoppedAtSafeDraft = true,
+                message = res.Reply,
+                logs
+            });
         });
 
         if (serverOnly)
@@ -588,6 +641,46 @@ public static class Program
             ephemeral.Stop();
             return assigned;
         }
+    }
+
+    private static (string UserDataDir, string ProfileDirectory) ResolveActiveChromeProfile()
+    {
+        var userDataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Google",
+            "Chrome",
+            "User Data");
+
+        var profileDirectory = "Default";
+        try
+        {
+            var localStatePath = Path.Combine(userDataDir, "Local State");
+            if (File.Exists(localStatePath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(localStatePath));
+                if (doc.RootElement.TryGetProperty("profile", out var profileObj))
+                {
+                    if (profileObj.TryGetProperty("last_used", out var lastUsed) &&
+                        !string.IsNullOrWhiteSpace(lastUsed.GetString()))
+                    {
+                        profileDirectory = lastUsed.GetString()!;
+                    }
+                    else if (profileObj.TryGetProperty("last_active_profiles", out var activeProfiles) &&
+                             activeProfiles.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                             activeProfiles.GetArrayLength() > 0 &&
+                             !string.IsNullOrWhiteSpace(activeProfiles[0].GetString()))
+                    {
+                        profileDirectory = activeProfiles[0].GetString()!;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall back cleanly to Default profile.
+        }
+
+        return (Directory.Exists(userDataDir) ? userDataDir : string.Empty, profileDirectory);
     }
 
     private sealed record PickFileRequest(string Kind);

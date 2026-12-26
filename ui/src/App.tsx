@@ -1706,13 +1706,80 @@ export default function App() {
                 )}
 
                 {editorTab === 'details' && (
-                  <div className="editorial-card">
-                    <h2 className="editorial-card-title">Book Metadata &amp; KDP AI Disclosure</h2>
-                    <p className="editorial-card-sub">
-                      Core title, author, listing blurb, keywords, and Amazon KDP&apos;s mandatory
-                      AI-generated content declaration.
-                    </p>
-                    <div className="grid-form">
+                  <>
+                    <div className="editorial-card">
+                      <div className="hero-top">
+                        <div>
+                          <h2 className="editorial-card-title">
+                            {draft.assets.manuscriptPath
+                              ? 'Guided Book Check — Looks Good or Tweak Below'
+                              : 'Step 1: Attach Your Book Manuscript First'}
+                          </h2>
+                          <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                            {draft.assets.manuscriptPath
+                              ? 'We scanned your manuscript and prepared your chapters, blurb options, keywords, and Cast & Continuity. Only the highlighted items below still need a quick decision.'
+                              : 'No need to fill in empty boxes. Attach your Word, PDF, EPUB, or text manuscript and we will suggest the title, blurb, keywords, chapters, and Cast & Continuity automatically.'}
+                          </p>
+                        </div>
+                        <div className="hero-actions">
+                          {!draft.assets.manuscriptPath ? (
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={busy}
+                              onClick={() => void handleBrowseFile('manuscript')}
+                            >
+                              Attach Manuscript...
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={busy}
+                                onClick={() => void handleAutoFillWithGemini()}
+                              >
+                                Looks Good — Auto-Fill Book
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={busy}
+                                onClick={() => void handleRunPipeline('live')}
+                              >
+                                Fill in My Chrome KDP →
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {draft.assets.manuscriptPath && (
+                        <div className="pill-row" style={{ marginTop: 12 }}>
+                          <span className="pill ok">
+                            Manuscript: {manuscriptWordCount.toLocaleString()} words · {analysis?.sections?.length || 1} chapter(s)
+                          </span>
+                          <span className={`pill ${draft.metadata.authorFirstName || draft.metadata.authorLastName ? 'ok' : 'warn'}`}>
+                            {draft.metadata.authorFirstName || draft.metadata.authorLastName
+                              ? `Author: ${`${draft.metadata.authorFirstName} ${draft.metadata.authorLastName}`.trim()}`
+                              : 'Needs Decision: Author Name'}
+                          </span>
+                          <span className={`pill ${draft.assets.coverPath ? 'ok' : 'warn'}`}>
+                            {draft.assets.coverPath ? 'Cover: Attached' : 'Needs Decision: Cover Image'}
+                          </span>
+                          <span className="pill accent">
+                            Price: £{Number(draft.pricing.listPriceGbp || 0).toFixed(2)} ({draft.format === 'paperback' ? 'Paperback' : 'Kindle eBook'})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="editorial-card">
+                      <h2 className="editorial-card-title">Book Metadata &amp; KDP AI Disclosure</h2>
+                      <p className="editorial-card-sub">
+                        Core title, author, listing blurb, keywords, and Amazon KDP&apos;s mandatory
+                        AI-generated content declaration.
+                      </p>
+                      <div className="grid-form">
                       <div className="field">
                         <label htmlFor="fmt">Format</label>
                         <select
@@ -1908,6 +1975,7 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                  </>
                 )}
 
                 {editorTab === 'assets' && (

@@ -32,7 +32,7 @@ async function sendHeartbeat() {
       }));
 
     await postJson('/api/extension/heartbeat', {
-      version: '0.8.0',
+      version: '0.8.1',
       tabs: summary,
     });
   } catch {
@@ -259,6 +259,146 @@ async function processNextJob() {
       } else if (job.action === 'kdp-open') {
         await getOrOpenTabInCurrentWindow('https://kdp.amazon.com', 'https://kdp.amazon.com/en_US/bookshelf');
         result = { ok: true, reply: 'Focused Amazon KDP Bookshelf in your Chrome window.' };
+      } else if (job.action === 'kdp-draft-run') {
+        const book = (() => {
+          try { return JSON.parse(job.prompt || '{}'); } catch { return {}; }
+        })();
+        const tab = await getOrOpenTabInCurrentWindow('https://kdp.amazon.com', 'https://kdp.amazon.com/en_US/bookshelf');
+
+        // Step 1: If on KDP Bookshelf, click "+ Create new title or series" -> format button.
+        const [{ result: navStep }] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          args: [book.format || 'KindleEbook'],
+          func: async (format) => {
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const url = window.location.href.split('?')[0];
+            if (url.includes('ap/signin') || url.includes('ap/mfa')) {
+              return { ok: false, error: 'Please sign into Amazon KDP in your Chrome tab first, then click Send to Amazon KDP again.' };
+            }
+
+            const isDetailsPage = /title-setup|details/i.test(url) ||
+              Boolean(document.querySelector('#data-title, #data-print-book-title, input[name*="title" i]'));
+            if (isDetailsPage) {
+              return { ok: true, navigated: false, stage: 'details' };
+            }
+
+            const clickByText = (patterns) => {
+              const candidates = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"], span[role="button"]'));
+              for (const pat of patterns) {
+                const match = candidates.find((el) => {
+                  const text = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim();
+                  if (!text || /publish/i.test(text)) return false; // HARD STOP GUARD
+                  return pat.test(text);
+                });
+                if (match) {
+                  match.click();
+                  return (match.textContent || match.value || '').trim();
+                }
+              }
+              return null;
+            };
+
+            const clickedCreate = clickByText([/\+\s*create\s+new\s+title/i, /create\s+new\s+title/i, /^create$/i]);
+            if (clickedCreate) {
+              await sleep(1600);
+            }
+
+            const wantPaperback = /paperback/i.test(format);
+            const clickedFormat = clickByText(
+              wantPaperback
+                ? [/create\s+paperback/i, /paperback/i]
+                : [/create\s+ebook/i, /kindle\s+ebook/i]
+            );
+
+            return {
+              ok: true,
+              navigated: Boolean(clickedCreate || clickedFormat),
+              clickedCreate: clickedCreate || '',
+              clickedFormat: clickedFormat || '',
+            };
+          },
+        });
+
+        if (!navStep || !navStep.ok) {
+          result = navStep || { ok: false, error: 'Could not inspect your KDP tab.' };
+        } else {
+          if (navStep.navigated) {
+            await waitForTabComplete(tab.id, 12000);
+          }
+
+          // Step 2: Fill KDP Details form fields safely (HARD STOP: never clicks Publish).
+          const [{ result: fillRes }] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            args: [book],
+            func: (b) => {
+              const filled = [];
+              const setInput = (selectors, value, label) => {
+                if (!value) return;
+                for (const sel of selectors) {
+                  const el = document.querySelector(sel);
+                  if (!el) continue;
+                  el.focus();
+                  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                    if (setter) setter.call(el, value);
+                    else el.value = value;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                  } else if (el.isContentEditable) {
+                    el.innerHTML = value;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                  }
+                  filled.push(label);
+                  return;
+                }
+              };
+
+              setInput(['#data-title', '#data-print-book-title', 'input[name="data[title]"]', 'input[name*="book_title" i]'], b.title, 'Title');
+              setInput(['#data-subtitle', '#data-print-book-subtitle', 'input[name="data[subtitle]"]'], b.subtitle, 'Subtitle');
+              setInput(['#data-primary-author-first-name', '#data-print-book-primary-author-first-name', 'input[name*="first_name" i]'], b.authorFirstName, 'Author First Name');
+              setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="last_name" i]'], b.authorLastName, 'Author Last Name');
+              setInput(['#data-description', '#data-print-book-description', 'textarea[name*="description" i]', '.cke_editable[contenteditable="true"]'], b.descriptionHtml, 'Description');
+
+              if (Array.isArray(b.keywords)) {
+                b.keywords.slice(0, 7).forEach((kw, idx) => {
+                  setInput(
+                    [`#data-keywords-${idx}`, `#data-print-book-keywords-${idx}`, `input[name="data[keywords][${idx}]"]`],
+                    kw,
+                    `Keyword ${idx + 1}`
+                  );
+                });
+              }
+
+              return {
+                ok: true,
+                filled,
+                url: window.location.href.split('?')[0],
+              };
+            },
+          });
+
+          const filledList = (fillRes && Array.isArray(fillRes.filled)) ? fillRes.filled : [];
+          result = {
+            ok: true,
+            reply: filledList.length > 0
+              ? `Filled ${filledList.length} KDP field(s) in your existing Chrome tab (${filledList.join(', ')}). Hard-Stop Guard active — review and click Save as Draft when ready.`
+              : `Opened Amazon KDP in your existing Chrome tab (${navStep.clickedCreate || 'Bookshelf'} → ${navStep.clickedFormat || 'select format'}). Click Create eBook/Paperback if prompted, then click Send to Amazon KDP again to auto-fill all boxes.`,
+          };
+        }
+      } else if (job.action === 'kdp-inspect-dom') {
+        const tab = await getOrOpenTabInCurrentWindow('https://kdp.amazon.com', 'https://kdp.amazon.com/en_US/bookshelf');
+        const [{ result: domInfo }] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            const inputs = Array.from(document.querySelectorAll('input, textarea, select')).slice(0, 40).map((el) => el.id || el.name || el.tagName);
+            return {
+              ok: true,
+              reply: `Inspected your live KDP tab (${window.location.href.split('?')[0]}): found ${inputs.length} form controls.`,
+            };
+          },
+        });
+        result = domInfo || { ok: false, error: 'Could not inspect KDP tab.' };
       } else if (job.action === 'kdp-capture-sales') {
         const tab = await getOrOpenTabInCurrentWindow('https://kdpreports.amazon.com', 'https://kdpreports.amazon.com/dashboard');
         const [{ result: scraped }] = await chrome.scripting.executeScript({
