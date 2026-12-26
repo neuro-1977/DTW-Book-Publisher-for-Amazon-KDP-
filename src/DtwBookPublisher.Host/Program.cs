@@ -39,7 +39,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "0.9.2";
+        const string appVersion = "0.9.3";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
