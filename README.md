@@ -34,7 +34,7 @@ A local desktop companion app for Auntie DTW to prepare her self-written books a
 └── README.md
 ```
 
-## Quickstart (Local Verification)
+## Quickstart (Local Verification & Packaging)
 
 ```powershell
 # 1. Restore, build, and run .NET unit tests (includes Hard-Stop Guard verification)
@@ -44,6 +44,9 @@ dotnet test DTWBookPublisher.slnx
 npm.cmd --prefix ui install
 npm.cmd --prefix ui run typecheck
 npm.cmd --prefix ui run build
+
+# 3. Build self-contained Windows desktop installer (Serenity standard -> D:\MA-Updates)
+powershell -ExecutionPolicy Bypass -File Installer\build-installer-inno.ps1
 ```
 
 > **Note:** Phase 1 live KDP DOM reconnaissance has **not** yet been populated in [`docs/KDP_DOM_MAP.md`](docs/KDP_DOM_MAP.md). `KdpAutomationService` intentionally blocks browser automation runs until verified live selectors replace `[NEEDS_LIVE_RECON]` placeholders.

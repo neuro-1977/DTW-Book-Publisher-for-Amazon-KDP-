@@ -56,6 +56,9 @@ bin/
 obj/
 out/
 publish/
+src/DtwBookPublisher.Host/wwwroot/
+Installer/output/
+Installer/staging/
 *.user
 *.suo
 *.userosscache

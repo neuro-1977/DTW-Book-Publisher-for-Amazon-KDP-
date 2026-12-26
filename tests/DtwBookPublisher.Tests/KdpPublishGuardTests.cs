@@ -109,6 +109,13 @@ public sealed class KdpPublishGuardTests
             Assert.Single(loaded);
             Assert.Equal(saved.ProjectId, loaded[0].ProjectId);
             Assert.True(loaded[0].Automation.StopBeforePublish);
+
+            var single = store.GetProject(saved.ProjectId);
+            Assert.NotNull(single);
+            Assert.Equal("Harbour Lights", single!.Metadata.Title);
+
+            Assert.True(store.DeleteProject(saved.ProjectId));
+            Assert.Empty(store.ListProjects());
         }
         finally
         {
@@ -117,5 +124,34 @@ public sealed class KdpPublishGuardTests
                 Directory.Delete(tempStore, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void SimulateSafeDraftPipeline_StopsAtSaveAsDraftAndLogsHardStopGuard()
+    {
+        var tempProfile = Path.Combine(Path.GetTempPath(), "dtw-sim-profile-" + Guid.NewGuid().ToString("N"));
+        var service = new KdpAutomationService(new KdpDomSelectors());
+        var project = new BookProject
+        {
+            Metadata = new BookMetadata
+            {
+                Title = "The Lantern at Moor's Edge",
+                AuthorFirstName = "Auntie",
+                AuthorLastName = "DTW"
+            },
+            Pricing = new BookPricing
+            {
+                Marketplace = "amazon.co.uk",
+                RoyaltyPlan = "70",
+                ListPriceGbp = 3.99m
+            }
+        };
+
+        var result = service.SimulateSafeDraftPipeline(project, tempProfile);
+
+        Assert.True(result.Succeeded);
+        Assert.True(result.StoppedAtSaveAsDraft);
+        Assert.Equal(KdpPipelineStage.SavedAsDraft, result.FinalStage);
+        Assert.Contains(result.Logs, entry => entry.Stage == "HardStopGuard" && entry.Message.Contains("NEVER clicked", StringComparison.OrdinalIgnoreCase));
     }
 }

@@ -1,69 +1,253 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Windows.Forms;
 using DtwBookPublisher.Core.Models;
 using DtwBookPublisher.Core.Services;
+using Microsoft.Extensions.FileProviders;
 
-var builder = WebApplication.CreateBuilder(args);
+namespace DtwBookPublisher.Host;
 
-builder.WebHost.UseUrls("http://127.0.0.1:5215");
-
-builder.Services.AddSingleton(_ => new ProjectStore());
-builder.Services.AddSingleton(_ => new KdpDomSelectors());
-builder.Services.AddSingleton<KdpAutomationService>();
-
-var app = builder.Build();
-
-app.UseDefaultFiles();
-app.UseStaticFiles();
-
-app.MapGet("/api/health", () => Results.Ok(new
+public static class Program
 {
-    ok = true,
-    service = "DtwBookPublisher.Host",
-    loopbackOnly = true,
-    timestampUtc = DateTimeOffset.UtcNow
-}));
+    private const int DefaultPort = 5215;
 
-app.MapGet("/api/kdp/guard-status", (KdpDomSelectors selectors) => Results.Ok(new
-{
-    stopBeforePublish = true,
-    dryRun = true,
-    phase1DomVerified = !selectors.HasUnverifiedPlaceholders(),
-    userDataDir = KdpAutomationService.GetDefaultUserDataDir(),
-    safeTerminus = "Save as Draft"
-}));
-
-app.MapGet("/api/projects", (ProjectStore store) => Results.Ok(store.ListProjects()));
-
-app.MapPost("/api/projects", (BookProject project, ProjectStore store) =>
-{
-    project.Automation ??= new AutomationGuardOptions();
-    project.Automation.StopBeforePublish = true;
-    project.Automation.DryRun = true;
-    var saved = store.SaveProject(project);
-    return Results.Ok(saved);
-});
-
-app.MapPost("/api/kdp/run-draft", async (BookProject project, KdpAutomationService automation, CancellationToken ct) =>
-{
-    // Always enforce StopBeforePublish = true on the local draft-run endpoint.
-    project.Automation ??= new AutomationGuardOptions();
-    project.Automation.StopBeforePublish = true;
-    project.Automation.DryRun = true;
-    project.Automation.ExplicitProductionPublishConfirmed = false;
-
-    try
+    [STAThread]
+    public static void Main(string[] args)
     {
-        var result = await automation.RunUploadPipelineAsync(project, cancellationToken: ct).ConfigureAwait(false);
-        return Results.Ok(result);
-    }
-    catch (KdpPublishGuardException ex)
-    {
-        return Results.BadRequest(new
+        var serverOnly = args.Any(a =>
+            string.Equals(a, "--server-only", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--headless", StringComparison.OrdinalIgnoreCase));
+
+        var port = ResolveAvailableLoopbackPort(DefaultPort);
+        var serverUrl = $"http://127.0.0.1:{port}";
+
+        MainWindow? activeWindow = null;
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            ok = false,
-            guarded = true,
-            error = ex.Message
+            Args = args,
+            ContentRootPath = AppContext.BaseDirectory,
+            WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
         });
-    }
-});
 
-app.Run();
+        builder.WebHost.UseUrls(serverUrl);
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+
+        builder.Services.AddSingleton(_ => new ProjectStore());
+        builder.Services.AddSingleton(_ => new KdpDomSelectors());
+        builder.Services.AddSingleton<KdpAutomationService>();
+
+        var app = builder.Build();
+
+        var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (Directory.Exists(wwwroot))
+        {
+            var provider = new PhysicalFileProvider(wwwroot);
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = provider });
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = provider });
+        }
+
+        app.MapGet("/api/health", () => Results.Ok(new
+        {
+            ok = true,
+            service = "DtwBookPublisher",
+            version = "0.1.0",
+            loopbackOnly = true,
+            url = serverUrl,
+            timestampUtc = DateTimeOffset.UtcNow
+        }));
+
+        app.MapGet("/api/kdp/guard-status", (KdpDomSelectors selectors, ProjectStore store) => Results.Ok(new
+        {
+            stopBeforePublish = true,
+            dryRun = true,
+            phase1DomVerified = !selectors.HasUnverifiedPlaceholders(),
+            userDataDir = KdpAutomationService.GetDefaultUserDataDir(),
+            projectsDir = store.StoreDirectory,
+            safeTerminus = "Save as Draft"
+        }));
+
+        app.MapGet("/api/projects", (ProjectStore store) => Results.Ok(store.ListProjects()));
+
+        app.MapGet("/api/projects/{id}", (string id, ProjectStore store) =>
+        {
+            var project = store.GetProject(id);
+            return project is null ? Results.NotFound(new { ok = false, error = "Project not found." }) : Results.Ok(project);
+        });
+
+        app.MapPost("/api/projects", (BookProject project, ProjectStore store) =>
+        {
+            var saved = store.SaveProject(project);
+            return Results.Ok(saved);
+        });
+
+        app.MapPut("/api/projects/{id}", (string id, BookProject project, ProjectStore store) =>
+        {
+            project.ProjectId = id;
+            var saved = store.SaveProject(project);
+            return Results.Ok(saved);
+        });
+
+        app.MapDelete("/api/projects/{id}", (string id, ProjectStore store) =>
+        {
+            var deleted = store.DeleteProject(id);
+            return deleted
+                ? Results.Ok(new { ok = true, projectId = id })
+                : Results.NotFound(new { ok = false, error = "Project not found." });
+        });
+
+        app.MapGet("/api/system/file-info", (string? path) =>
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return Results.Ok(new { exists = false, fileName = string.Empty, sizeBytes = 0L });
+            }
+
+            try
+            {
+                var info = new FileInfo(path.Trim());
+                return Results.Ok(new
+                {
+                    exists = info.Exists,
+                    fileName = info.Exists ? info.Name : Path.GetFileName(path.Trim()),
+                    sizeBytes = info.Exists ? info.Length : 0L
+                });
+            }
+            catch
+            {
+                return Results.Ok(new { exists = false, fileName = string.Empty, sizeBytes = 0L });
+            }
+        });
+
+        app.MapGet("/api/projects/{id}/cover-preview", (string id, ProjectStore store) =>
+        {
+            var project = store.GetProject(id);
+            var coverPath = project?.Assets.CoverPath?.Trim();
+            if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
+            {
+                return Results.NotFound();
+            }
+
+            var ext = Path.GetExtension(coverPath).ToLowerInvariant();
+            var contentType = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                _ => null
+            };
+
+            return contentType is null ? Results.BadRequest() : Results.File(coverPath, contentType);
+        });
+
+        app.MapPost("/api/system/pick-file", async (PickFileRequest request) =>
+        {
+            if (activeWindow is null || activeWindow.IsDisposed)
+            {
+                return Results.Ok(new { cancelled = true, path = string.Empty, reason = "Desktop file dialog unavailable in headless mode." });
+            }
+
+            var isCover = string.Equals(request.Kind, "cover", StringComparison.OrdinalIgnoreCase);
+            var title = isCover ? "Select Book Cover Image" : "Select Book Manuscript";
+            var filter = isCover
+                ? "Cover Images (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp|All Files (*.*)|*.*"
+                : "Manuscript Files (*.docx;*.doc;*.epub;*.rtf;*.pdf;*.txt)|*.docx;*.doc;*.epub;*.rtf;*.pdf;*.txt|All Files (*.*)|*.*";
+
+            var selectedPath = await activeWindow.PickLocalFileAsync(title, filter).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                cancelled = string.IsNullOrWhiteSpace(selectedPath),
+                path = selectedPath ?? string.Empty
+            });
+        });
+
+        app.MapPost("/api/kdp/simulate-draft", (BookProject project, KdpAutomationService automation) =>
+        {
+            project.Automation ??= new AutomationGuardOptions();
+            project.Automation.StopBeforePublish = true;
+            project.Automation.DryRun = true;
+            project.Automation.ExplicitProductionPublishConfirmed = false;
+
+            try
+            {
+                var result = automation.SimulateSafeDraftPipeline(project);
+                return Results.Ok(result);
+            }
+            catch (KdpPublishGuardException ex)
+            {
+                return Results.BadRequest(new { ok = false, guarded = true, error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/kdp/run-draft", async (BookProject project, KdpAutomationService automation, CancellationToken ct) =>
+        {
+            // Always enforce StopBeforePublish = true on the local draft-run endpoint.
+            project.Automation ??= new AutomationGuardOptions();
+            project.Automation.StopBeforePublish = true;
+            project.Automation.DryRun = true;
+            project.Automation.ExplicitProductionPublishConfirmed = false;
+
+            try
+            {
+                var result = await automation.RunUploadPipelineAsync(project, cancellationToken: ct).ConfigureAwait(false);
+                return Results.Ok(result);
+            }
+            catch (KdpPublishGuardException ex)
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    guarded = true,
+                    error = ex.Message
+                });
+            }
+        });
+
+        if (serverOnly)
+        {
+            app.Run();
+            return;
+        }
+
+        app.StartAsync().GetAwaiter().GetResult();
+
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            activeWindow = new MainWindow(serverUrl);
+            Application.Run(activeWindow);
+        }
+        finally
+        {
+            try
+            {
+                app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // Clean exit on window close.
+            }
+        }
+    }
+
+    private static int ResolveAvailableLoopbackPort(int preferredPort)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, preferredPort);
+            listener.Start();
+            listener.Stop();
+            return preferredPort;
+        }
+        catch (SocketException)
+        {
+            using var ephemeral = new TcpListener(IPAddress.Loopback, 0);
+            ephemeral.Start();
+            var assigned = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
+            ephemeral.Stop();
+            return assigned;
+        }
+    }
+
+    private sealed record PickFileRequest(string Kind);
+}

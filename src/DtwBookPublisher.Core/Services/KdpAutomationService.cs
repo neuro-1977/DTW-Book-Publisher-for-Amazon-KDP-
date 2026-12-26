@@ -66,6 +66,54 @@ public sealed class KdpAutomationService
     }
 
     /// <summary>
+    /// Safe offline simulation of the 3-step KDP pipeline so Captain/DTW can verify
+    /// metadata, local asset paths, AI disclosure, pricing, and the Hard-Stop Guard
+    /// before Phase 1 live KDP DOM selectors are populated.
+    /// </summary>
+    public KdpRunResult SimulateSafeDraftPipeline(BookProject project, string? userDataDir = null)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var logs = new List<KdpRunLogEntry>();
+        void Log(string stage, string message, bool isGuard = false) =>
+            logs.Add(new KdpRunLogEntry(DateTimeOffset.UtcNow, stage, message, isGuard));
+
+        var profileDir = string.IsNullOrWhiteSpace(userDataDir) ? GetDefaultUserDataDir() : userDataDir;
+        ValidateUserDataDirectory(profileDir);
+        Log("HygieneGuard", $"Persistent browser profile validated outside Git repo: {profileDir}", isGuard: true);
+
+        var guard = project.Automation ?? new AutomationGuardOptions();
+        Log("HardStopGuard", $"StopBeforePublish={guard.StopBeforePublish}, DryRun={guard.DryRun} — simulation locked to Save as Draft terminus.", isGuard: true);
+
+        var title = string.IsNullOrWhiteSpace(project.Metadata.Title) ? "(Untitled Draft)" : project.Metadata.Title.Trim();
+        var author = $"{project.Metadata.AuthorFirstName} {project.Metadata.AuthorLastName}".Trim();
+        if (string.IsNullOrWhiteSpace(author)) author = "(Author not set)";
+
+        Log("Tab1Details", $"[SIMULATION] Format={project.Format}, Language={project.Metadata.Language}, Title=\"{title}\", Author=\"{author}\", Keywords={project.Metadata.Keywords.Count}/7.");
+
+        var manuscriptExists = !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath);
+        var coverExists = !string.IsNullOrWhiteSpace(project.Assets.CoverPath) && File.Exists(project.Assets.CoverPath);
+        Log("Tab2Content", $"[SIMULATION] Manuscript attached={manuscriptExists}, Cover attached={coverExists}, DRM={project.Assets.EnableDrm}, AI Disclosure(Text={project.Metadata.AiDisclosure.Text}, Images={project.Metadata.AiDisclosure.Images}, Translations={project.Metadata.AiDisclosure.Translations}).");
+
+        Log("Tab3Pricing", $"[SIMULATION] Marketplace={project.Pricing.Marketplace}, Royalty={project.Pricing.RoyaltyPlan}%, ListPrice=£{project.Pricing.ListPriceGbp:0.00}, KDP Select={project.Pricing.EnrollKdpSelect}.");
+
+        var selectorStatus = _selectors.HasUnverifiedPlaceholders()
+            ? "Phase 1 live KDP DOM recon still pending ([NEEDS_LIVE_RECON] placeholders active)."
+            : "Live KDP DOM selectors verified.";
+        Log("SelectorCheck", selectorStatus, isGuard: true);
+
+        Log("SaveAsDraft", "[SIMULATION] Would click 'Save as Draft' on Tab 3.");
+        Log("HardStopGuard", "HARD STOP TRIGGERED: Terminated safely at Save as Draft. Publish button was NEVER clicked.", isGuard: true);
+
+        return new KdpRunResult(
+            Succeeded: true,
+            FinalStage: KdpPipelineStage.SavedAsDraft,
+            StoppedAtSaveAsDraft: true,
+            Summary: $"Dry-run simulation passed for \"{title}\" — stopped safely at Save as Draft.",
+            Logs: logs);
+    }
+
+    /// <summary>
     /// Executes the KDP upload pipeline using a persistent browser profile and halts safely at Save as Draft.
     /// </summary>
     public async Task<KdpRunResult> RunUploadPipelineAsync(

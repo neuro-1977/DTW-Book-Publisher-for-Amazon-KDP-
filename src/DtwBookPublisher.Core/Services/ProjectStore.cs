@@ -26,6 +26,8 @@ public sealed class ProjectStore
         _storeDirectory = Path.GetFullPath(target);
     }
 
+    public string StoreDirectory => _storeDirectory;
+
     public static string GetDefaultStoreDirectory()
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -42,15 +44,33 @@ public sealed class ProjectStore
         var items = new List<BookProject>();
         foreach (var file in Directory.EnumerateFiles(_storeDirectory, "*.json", SearchOption.TopDirectoryOnly))
         {
-            var json = File.ReadAllText(file);
-            var project = JsonSerializer.Deserialize<BookProject>(json, JsonOptions);
-            if (project is not null)
+            try
             {
-                items.Add(project);
+                var json = File.ReadAllText(file);
+                var project = JsonSerializer.Deserialize<BookProject>(json, JsonOptions);
+                if (project is not null)
+                {
+                    items.Add(project);
+                }
+            }
+            catch
+            {
+                // Skip unreadable/corrupt local draft files rather than crashing the shelf.
             }
         }
 
         return items.OrderByDescending(p => p.UpdatedAtUtc).ToList();
+    }
+
+    public BookProject? GetProject(string projectId)
+    {
+        if (!TryResolveProjectFilePath(projectId, out var path) || !File.Exists(path))
+        {
+            return null;
+        }
+
+        var json = File.ReadAllText(path);
+        return JsonSerializer.Deserialize<BookProject>(json, JsonOptions);
     }
 
     public BookProject SaveProject(BookProject project)
@@ -66,13 +86,39 @@ public sealed class ProjectStore
             project.ProjectId = parsed.ToString();
         }
 
-        // Force safe guard defaults on newly saved projects unless explicitly unlocked.
+        // Force safe guard defaults on saved projects unless explicitly unlocked.
         project.Automation ??= new AutomationGuardOptions();
+        project.Automation.StopBeforePublish = true;
+        project.Automation.DryRun = true;
+        project.Automation.ExplicitProductionPublishConfirmed = false;
         project.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         Directory.CreateDirectory(_storeDirectory);
         var path = Path.Combine(_storeDirectory, $"{project.ProjectId}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(project, JsonOptions));
         return project;
+    }
+
+    public bool DeleteProject(string projectId)
+    {
+        if (!TryResolveProjectFilePath(projectId, out var path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        File.Delete(path);
+        return true;
+    }
+
+    private bool TryResolveProjectFilePath(string projectId, out string path)
+    {
+        path = string.Empty;
+        if (string.IsNullOrWhiteSpace(projectId) || !Guid.TryParse(projectId, out var parsed))
+        {
+            return false;
+        }
+
+        path = Path.Combine(_storeDirectory, $"{parsed}.json");
+        return true;
     }
 }
