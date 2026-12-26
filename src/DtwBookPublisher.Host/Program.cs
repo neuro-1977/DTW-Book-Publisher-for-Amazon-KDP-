@@ -578,6 +578,22 @@ public static class Program
 
             var full = Path.GetFullPath(proj.Assets.CoverPath);
             var ext = Path.GetExtension(full).ToLowerInvariant();
+            if (ext is ".png" or ".webp" or ".bmp" or ".gif")
+            {
+                try
+                {
+                    using var img = System.Drawing.Image.FromFile(full);
+                    using var ms = new MemoryStream();
+                    img.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+                    var jpgName = Path.GetFileNameWithoutExtension(full) + ".jpg";
+                    return Results.Ok(new { ok = true, fileName = jpgName, mimeType = "image/jpeg", base64 = Convert.ToBase64String(ms.ToArray()) });
+                }
+                catch
+                {
+                    // Fall back to raw bytes if GDI+ cannot decode this image format.
+                }
+            }
+
             var bytes = File.ReadAllBytes(full);
             var mime = ext switch
             {

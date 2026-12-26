@@ -340,7 +340,7 @@ async function processNextJob() {
           const [{ result: fillRes }] = await chrome.scripting.executeScript({
             target: { tabId: tab.id },
             args: [book, manuscriptPayload, coverPayload],
-            func: (b, msFile, covFile) => {
+            func: async (b, msFile, covFile) => {
               const filled = [];
               const notes = [];
               const url = window.location.href.split('?')[0];
@@ -426,30 +426,87 @@ async function processNextJob() {
                 return false;
               };
 
+              const clickSafeButton = (regex) => {
+                const btns = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"], a[role="button"]'));
+                const target = btns.find((el) => {
+                  const t = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim();
+                  if (!t || /publish/i.test(t)) return false; // HARD STOP GUARD: NEVER CLICK PUBLISH
+                  return regex.test(t);
+                });
+                if (target && !target.disabled) {
+                  target.click();
+                  return (target.textContent || target.value || '').trim();
+                }
+                return '';
+              };
+
               // === TAB 1: DETAILS ===
               const isDetails = /\/details/i.test(url) || Boolean(document.querySelector('#data-title, #data-print-book-title'));
               if (isDetails) {
                 setInput(['#data-title', '#data-print-book-title', 'input[name="data[title]"]', 'input[name*="book_title" i]'], b.title, 'Title', [/^book\s+title/i]);
                 setInput(['#data-subtitle', '#data-print-book-subtitle', 'input[name="data[subtitle]"]'], b.subtitle, 'Subtitle', [/^subtitle/i]);
-                setInput(['#data-primary-author-first-name', '#data-print-book-primary-author-first-name', 'input[name*="first_name" i]'], b.authorFirstName, 'Author First Name', [/first\s+name/i]);
-                setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="last_name" i]'], b.authorLastName, 'Author Last Name', [/last\s+name/i]);
+                setInput(['#data-primary-author-first-name', '#data-print-book-primary-author-first-name', 'input[name*="primary_author"][name*="first" i]'], b.authorFirstName, 'Author First Name', [/^first\s+name/i]);
+                setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="primary_author"][name*="last" i]'], b.authorLastName, 'Author Last Name', [/^last\s+name/i]);
 
                 if (b.descriptionHtml) {
-                  const before = filled.length;
-                  setInput(['#data-description', '#data-print-book-description', 'textarea[name*="description" i]', '.cke_editable[contenteditable="true"]'], b.descriptionHtml, 'Description', [/^description/i]);
-                  if (filled.length === before) {
-                    for (const frame of Array.from(document.querySelectorAll('iframe'))) {
-                      try {
-                        const doc = frame.contentDocument;
-                        const body = doc && (doc.querySelector('.cke_editable, [contenteditable="true"]') || doc.body);
-                        if (body && (body.isContentEditable || doc.designMode === 'on')) {
-                          body.focus();
-                          body.innerHTML = b.descriptionHtml;
-                          body.dispatchEvent(new Event('input', { bubbles: true }));
-                          filled.push('Description (iframe)');
-                          break;
-                        }
-                      } catch {}
+                  let descCommitted = false;
+                  // 1) Native CKEditor API (commits directly to hidden textarea + KDP validator)
+                  try {
+                    if (window.CKEDITOR && window.CKEDITOR.instances) {
+                      const keys = Object.keys(window.CKEDITOR.instances);
+                      if (keys.length > 0) {
+                        const inst = window.CKEDITOR.instances[keys[0]];
+                        inst.setData(b.descriptionHtml);
+                        inst.updateElement();
+                        inst.fire('change');
+                        inst.fire('blur');
+                        filled.push('Description (CKEditor)');
+                        descCommitted = true;
+                      }
+                    }
+                  } catch {}
+
+                  // 2) Source-button toggle fallback (guarantees KDP's React state registers the description)
+                  if (!descCommitted) {
+                    const sourceBtn = document.querySelector('a.cke_button__source, button[title*="Source" i], [aria-label*="Source" i]');
+                    if (sourceBtn) {
+                      sourceBtn.click();
+                      await new Promise((r) => setTimeout(r, 300));
+                      const srcArea = document.querySelector('textarea.cke_source, textarea[name*="description" i]');
+                      if (srcArea) {
+                        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+                        if (setter) setter.call(srcArea, b.descriptionHtml);
+                        else srcArea.value = b.descriptionHtml;
+                        srcArea.dispatchEvent(new Event('input', { bubbles: true }));
+                        srcArea.dispatchEvent(new Event('change', { bubbles: true }));
+                        srcArea.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                        descCommitted = true;
+                      }
+                      sourceBtn.click();
+                      await new Promise((r) => setTimeout(r, 250));
+                      if (descCommitted) filled.push('Description (Source Sync)');
+                    }
+                  }
+
+                  // 3) Direct textarea / iframe fallback
+                  if (!descCommitted) {
+                    const before = filled.length;
+                    setInput(['#data-description', '#data-print-book-description', 'textarea[name*="description" i]', '.cke_editable[contenteditable="true"]'], b.descriptionHtml, 'Description', [/^description/i]);
+                    if (filled.length === before) {
+                      for (const frame of Array.from(document.querySelectorAll('iframe'))) {
+                        try {
+                          const doc = frame.contentDocument;
+                          const body = doc && (doc.querySelector('.cke_editable, [contenteditable="true"]') || doc.body);
+                          if (body && (body.isContentEditable || doc.designMode === 'on')) {
+                            body.focus();
+                            body.innerHTML = b.descriptionHtml;
+                            body.dispatchEvent(new Event('input', { bubbles: true }));
+                            body.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                            filled.push('Description (iframe)');
+                            break;
+                          }
+                        } catch {}
+                      }
                     }
                   }
                 }
@@ -501,22 +558,32 @@ async function processNextJob() {
                   'Release Option (Now)'
                 );
 
-                // Check if Categories are still unselected so we tell the user plainly
-                const chooseCatBtn = Array.from(document.querySelectorAll('button, a')).find((el) => /choose categories/i.test(el.textContent || ''));
-                if (chooseCatBtn) {
-                  notes.push('Pick 1-3 Categories in KDP, then click Save and Continue (and click Send to KDP again on Tab 2 to auto-upload manuscript + cover + AI disclosure).');
+                // Auto-advance via "Save and Continue" ONLY when Categories are already chosen and no red errors exist; otherwise ALWAYS "Save as Draft"
+                const hasCategories = /your title's current categories/i.test(document.body?.innerText || '');
+                const hasRedError = Boolean(document.querySelector('.a-alert-error:not(.a-ok-hidden)'));
+                if (hasCategories && !hasRedError) {
+                  const nextClicked = clickSafeButton(/^save and continue$/i);
+                  if (nextClicked) notes.push(`Section complete — auto-clicked "${nextClicked}".`);
+                } else {
+                  const savedDraft = clickSafeButton(/^save as draft$/i);
+                  if (savedDraft) notes.push(`Saved safely via "${savedDraft}".`);
+                  if (!hasCategories) {
+                    notes.push('Pick 1-3 Categories in KDP, then click Save and Continue (and click Send to KDP again on Tab 2 to auto-upload manuscript + cover + AI disclosure).');
+                  }
                 }
               }
 
               // === TAB 2: CONTENT ===
-              const isContent = /\/content/i.test(url) || Boolean(document.querySelector('#data-assets-interior-file-upload-AjaxInput, #data-assets-cover-choice-upload'));
+              const isContent = /\/content/i.test(url) || Boolean(document.querySelector('#data-assets-interior-file-upload-AjaxInput, #data-assets-cover-choice-upload')) || /upload a cover you already have/i.test(document.body?.innerText || '');
               if (isContent) {
                 // DRM toggle
                 clickRadioOrCheckbox(
                   b.enableDrm
                     ? ['#data-drm-yes', 'input[name*="drm" i][value="true"]']
                     : ['#data-drm-no', 'input[name*="drm" i][value="false"]'],
-                  [],
+                  b.enableDrm
+                    ? [/yes,\s*apply digital rights management/i]
+                    : [/no,\s*do not apply digital rights management/i],
                   `DRM (${b.enableDrm ? 'Yes' : 'No'})`
                 );
 
@@ -573,9 +640,13 @@ async function processNextJob() {
                   selectOptionByText(['select[name*="image" i][name*="ai" i]', 'select[id*="ai-image" i]'], aiImages, 'AI Images');
                   selectOptionByText(['select[name*="translat" i][name*="ai" i]', 'select[id*="ai-translat" i]'], aiTranslations, 'AI Translations');
                 }
+
+                // ALWAYS default to Save as Draft on Content so uploads settle safely before user proceeds
+                const savedContentDraft = clickSafeButton(/^save as draft$/i);
+                if (savedContentDraft) notes.push(`Saved safely via "${savedContentDraft}" (draft default).`);
               }
 
-              // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH) ===
+              // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH — ALWAYS SAVE AS DRAFT) ===
               const isPricing = /\/pricing/i.test(url) || Boolean(document.querySelector('input[name*="price" i], #save-and-publish-announce'));
               if (isPricing) {
                 clickRadioOrCheckbox(
@@ -598,7 +669,10 @@ async function processNextJob() {
                     [/list\s+price/i]
                   );
                 }
-                notes.push('HARD-STOP GUARD ACTIVE: Final Publish button was NOT clicked. Review everything and click Publish when ready.');
+                const savedPricingDraft = clickSafeButton(/^save as draft$/i);
+                notes.push(savedPricingDraft
+                  ? `HARD-STOP GUARD ACTIVE: Saved via "${savedPricingDraft}" — Final Publish button was NEVER clicked.`
+                  : 'HARD-STOP GUARD ACTIVE: Final Publish button was NOT clicked. Review everything and click Save as Draft or Publish when ready.');
               }
 
               const domSample = filled.length === 0
