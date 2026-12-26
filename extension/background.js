@@ -594,51 +594,119 @@ async function processNextJob() {
                   'Manuscript Upload'
                 );
 
-                // Cover choice -> Upload cover -> attach cover file
+                // Cover choice -> Upload cover (wait for KDP to reveal file input) -> attach JPG cover file
                 if (covFile && covFile.ok) {
                   clickRadioOrCheckbox(
-                    ['#data-assets-cover-choice-upload', 'input[type="radio"][value*="UPLOAD" i]'],
+                    ['#data-assets-cover-choice-upload', 'input[type="radio"][value*="UPLOAD" i]', 'input[id*="cover-choice-upload" i]'],
                     [/upload a cover you already have/i],
                     'Cover Choice (Upload)'
                   );
+                  await new Promise((r) => setTimeout(r, 450));
                   attachFileViaDataTransfer(
-                    ['#data-assets-cover-file-upload-AjaxInput', '#data-print-book-publisher-cover-file-upload-AjaxInput', 'input[type="file"][id*="cover" i]', 'input[type="file"][accept*="image"]'],
+                    ['#data-assets-cover-file-upload-AjaxInput', '#data-print-book-publisher-cover-file-upload-AjaxInput', 'input[type="file"][id*="cover" i]', 'input[type="file"][accept*="image"]', 'input[type="file"][accept*="jpg" i]'],
                     covFile,
                     'Cover Upload'
                   );
                 }
 
-                // AI-Generated Content disclosure (top-level Yes/No + granular Text/Images/Translations sub-selects)
+                // AI-Generated Content disclosure (top-level Yes/No + granular Texts/Images/Translations dropdowns + tool name boxes)
                 const aiText = b.aiDisclosure?.text || 'None';
                 const aiImages = b.aiDisclosure?.images || 'None';
                 const aiTranslations = b.aiDisclosure?.translations || 'None';
                 const anyAi = aiText !== 'None' || aiImages !== 'None' || aiTranslations !== 'None';
-                clickRadioOrCheckbox(
-                  anyAi
-                    ? ['input[type="radio"][name*="ai" i][value="true" i]', 'input[type="radio"][id*="ai-yes" i]', 'input[type="radio"][value="YES" i]']
-                    : ['input[type="radio"][name*="ai" i][value="false" i]', 'input[type="radio"][id*="ai-no" i]', 'input[type="radio"][value="NO" i]'],
-                  [],
-                  `AI-Generated Content (${anyAi ? 'Yes' : 'No'})`
+
+                const aiSection = Array.from(document.querySelectorAll('section, div, fieldset')).find((el) =>
+                  /did you use ai tools in creating/i.test(el.textContent || '') &&
+                  el.querySelectorAll('input[type="radio"]').length >= 2 &&
+                  (el.textContent || '').length < 2500
                 );
+
+                let aiRadioClicked = false;
+                if (aiSection) {
+                  const radios = Array.from(aiSection.querySelectorAll('input[type="radio"]'));
+                  const target = radios.find((r) => (anyAi ? /true|yes/i : /false|no/i).test(r.value || r.id || '')) || radios[anyAi ? 0 : 1];
+                  if (target) {
+                    target.click();
+                    target.checked = true;
+                    target.dispatchEvent(new Event('change', { bubbles: true }));
+                    filled.push(`AI-Generated Content (${anyAi ? 'Yes' : 'No'})`);
+                    aiRadioClicked = true;
+                  }
+                }
+                if (!aiRadioClicked) {
+                  clickRadioOrCheckbox(
+                    anyAi
+                      ? ['input[type="radio"][name*="ai" i][value="true" i]', 'input[type="radio"][id*="ai-yes" i]', 'input[type="radio"][value="YES" i]']
+                      : ['input[type="radio"][name*="ai" i][value="false" i]', 'input[type="radio"][id*="ai-no" i]', 'input[type="radio"][value="NO" i]'],
+                    [],
+                    `AI-Generated Content (${anyAi ? 'Yes' : 'No'})`
+                  );
+                }
+
                 if (anyAi) {
-                  const selectOptionByText = (selectSelectors, targetText, label) => {
+                  await new Promise((r) => setTimeout(r, 400));
+                  const aiRoot = aiSection || document;
+                  const selects = Array.from(aiRoot.querySelectorAll('select'));
+
+                  const pickDropdown = (selectSelectors, fallbackIndex, targetText, label) => {
+                    let selectEl = null;
                     for (const sel of selectSelectors) {
-                      const selectEl = document.querySelector(sel);
-                      if (!selectEl || selectEl.tagName !== 'SELECT') continue;
-                      const opt = Array.from(selectEl.options).find((o) =>
-                        (o.textContent || '').toLowerCase().includes(targetText.toLowerCase().slice(0, 18))
-                      );
-                      if (opt) {
-                        selectEl.value = opt.value;
-                        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-                        filled.push(`${label}: ${opt.textContent?.trim()}`);
-                        return;
-                      }
+                      const found = aiRoot.querySelector(sel);
+                      if (found && found.tagName === 'SELECT') { selectEl = found; break; }
                     }
+                    if (!selectEl && selects[fallbackIndex]) {
+                      selectEl = selects[fallbackIndex];
+                    }
+                    if (!selectEl) return false;
+
+                    const wanted = (targetText || 'None').toLowerCase();
+                    const opts = Array.from(selectEl.options);
+                    let opt = opts.find((o) => (o.textContent || '').toLowerCase().includes(wanted.slice(0, 18)));
+                    if (!opt && /ai-generated|entire/i.test(wanted)) {
+                      opt = opts.find((o) => /entire work.*extensive|one or a few.*extensive|minimal/i.test(o.textContent || ''));
+                    }
+                    if (!opt && /ai-assisted|some|few/i.test(wanted)) {
+                      opt = opts.find((o) => /some sections.*extensive|one or a few.*extensive|some/i.test(o.textContent || ''));
+                    }
+                    if (!opt && wanted === 'none') {
+                      opt = opts.find((o) => /^none$/i.test((o.textContent || '').trim()));
+                    }
+                    if (opt) {
+                      selectEl.value = opt.value;
+                      selectEl.dispatchEvent(new Event('input', { bubbles: true }));
+                      selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                      selectEl.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                      filled.push(`${label}: ${opt.textContent?.trim()}`);
+                      return true;
+                    }
+                    return false;
                   };
-                  selectOptionByText(['select[name*="text" i][name*="ai" i]', 'select[id*="ai-text" i]'], aiText, 'AI Text');
-                  selectOptionByText(['select[name*="image" i][name*="ai" i]', 'select[id*="ai-image" i]'], aiImages, 'AI Images');
-                  selectOptionByText(['select[name*="translat" i][name*="ai" i]', 'select[id*="ai-translat" i]'], aiTranslations, 'AI Translations');
+
+                  pickDropdown(['select[name*="text" i][name*="ai" i]', 'select[id*="ai-text" i]'], 0, aiText, 'AI Texts');
+                  pickDropdown(['select[name*="image" i][name*="ai" i]', 'select[id*="ai-image" i]'], 1, aiImages, 'AI Images');
+                  pickDropdown(['select[name*="translat" i][name*="ai" i]', 'select[id*="ai-translat" i]'], 2, aiTranslations, 'AI Translations');
+
+                  // Wait for KDP to reveal "Which tool(s) did you use..." text inputs and fill the first box of each
+                  await new Promise((r) => setTimeout(r, 400));
+                  const toolPrompts = Array.from(aiRoot.querySelectorAll('div, section, fieldset')).filter((el) =>
+                    /which tool\(s\) did you use/i.test(el.textContent || '') &&
+                    el.querySelectorAll('input[type="text"], input:not([type])').length >= 1 &&
+                    (el.textContent || '').length < 400
+                  );
+                  for (const block of toolPrompts) {
+                    const txt = (block.textContent || '').toLowerCase();
+                    const firstBox = block.querySelector('input[type="text"], input:not([type])');
+                    if (firstBox && !firstBox.value) {
+                      const toolName = txt.includes('image') ? 'Gemini' : 'Multiple';
+                      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                      if (setter) setter.call(firstBox, toolName);
+                      else firstBox.value = toolName;
+                      firstBox.dispatchEvent(new Event('input', { bubbles: true }));
+                      firstBox.dispatchEvent(new Event('change', { bubbles: true }));
+                      firstBox.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                      filled.push(`AI Tool (${txt.includes('image') ? 'Images' : 'Texts'}: ${toolName})`);
+                    }
+                  }
                 }
 
                 // ALWAYS default to Save as Draft on Content so uploads settle safely before user proceeds

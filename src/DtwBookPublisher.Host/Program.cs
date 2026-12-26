@@ -549,8 +549,14 @@ public static class Program
 
             var full = Path.GetFullPath(proj.Assets.ManuscriptPath);
             var ext = Path.GetExtension(full).ToLowerInvariant();
+            var isPaperback = string.Equals(proj.Format, "paperback", StringComparison.OrdinalIgnoreCase);
             var uploadPath = full;
-            if (ext != ".docx" && ext != ".epub" && ext != ".pdf")
+            // KDP warns against PDF for reflowable Kindle eBooks ("Do you have another format?").
+            // Auto-export cleaned, chapter-structured .docx for eBooks while keeping .pdf for Paperback print layouts.
+            var needsDocxConversion = isPaperback
+                ? (ext != ".docx" && ext != ".pdf")
+                : (ext != ".docx" && ext != ".epub");
+            if (needsDocxConversion)
             {
                 var doc = ManuscriptService.Load(full);
                 var docxPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{proj.ProjectId}.docx");
