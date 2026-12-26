@@ -495,7 +495,7 @@ public static class Program
             var isCover = string.Equals(request.Kind, "cover", StringComparison.OrdinalIgnoreCase);
             var title = isCover ? "Select Book Cover Image" : "Select Book Manuscript";
             var filter = isCover
-                ? "Cover Images (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp|All Files (*.*)|*.*"
+                ? "Cover Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf)|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf|All Files (*.*)|*.*"
                 : "Manuscript Files (*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm)|*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm|All Files (*.*)|*.*";
 
             var selectedPath = await activeWindow.PickLocalFileAsync(title, filter).ConfigureAwait(false);
@@ -606,9 +606,10 @@ public static class Program
                 ".jpg" or ".jpeg" => "image/jpeg",
                 ".png" => "image/png",
                 ".tif" or ".tiff" => "image/tiff",
+                ".pdf" => "application/pdf",
                 _ => "application/octet-stream"
             };
-            return Results.Ok(new { ok = true, fileName = Path.GetFileName(full), mimeType = mime, base64 = Convert.ToBase64String(bytes) });
+            return Results.Ok(new { ok = true, fileName = Path.GetFileName(full), mimeType = mime, isPdf = ext == ".pdf", base64 = Convert.ToBase64String(bytes) });
         });
 
         app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, ProjectStore store, CancellationToken ct) =>
@@ -697,9 +698,17 @@ public static class Program
                     translations = project.Metadata.AiDisclosure?.Translations ?? "None"
                 },
                 enableDrm = project.Assets.EnableDrm,
+                paperback = new
+                {
+                    useFreeKdpIsbn = project.Paperback?.UseFreeKdpIsbn ?? true,
+                    inkAndPaperType = project.Paperback?.InkAndPaperType ?? "Black & white interior with cream paper",
+                    trimSize = project.Paperback?.TrimSize ?? "6 x 9 in",
+                    bleed = project.Paperback?.Bleed ?? "No Bleed",
+                    coverFinish = project.Paperback?.CoverFinish ?? "Matte"
+                },
                 marketplace = project.Pricing?.Marketplace ?? "amazon.co.uk",
                 royaltyPlan = project.Pricing?.RoyaltyPlan ?? "70",
-                listPriceGbp = project.Pricing?.ListPriceGbp ?? 2.99m,
+                listPriceGbp = project.Pricing?.ListPriceGbp ?? (string.Equals(project.Format, "paperback", StringComparison.OrdinalIgnoreCase) ? 8.99m : 2.99m),
                 enrollKdpSelect = project.Pricing?.EnrollKdpSelect ?? false,
                 hasManuscript,
                 hasCover

@@ -47,11 +47,20 @@ interface StoryBibleEntry {
   notes: string;
 }
 
+interface PaperbackOptions {
+  useFreeKdpIsbn: boolean;
+  inkAndPaperType: string;
+  trimSize: string;
+  bleed: string;
+  coverFinish: string;
+}
+
 interface BookProject {
   projectId: string;
   format: string;
   metadata: BookMetadata;
   assets: BookAssets;
+  paperback?: PaperbackOptions;
   pricing: BookPricing;
   automation: AutomationGuardOptions;
   storyBible: StoryBibleEntry[];
@@ -171,7 +180,7 @@ const DEFAULT_GUARD: GuardStatus = {
 function createBlankProject(sample = false): BookProject {
   return {
     projectId: crypto.randomUUID(),
-    format: 'ebook',
+    format: 'paperback',
     metadata: {
       language: 'English',
       title: sample ? "The Lantern at Moor's Edge (Sample)" : '',
@@ -195,10 +204,17 @@ function createBlankProject(sample = false): BookProject {
       coverPath: '',
       enableDrm: false,
     },
+    paperback: {
+      useFreeKdpIsbn: true,
+      inkAndPaperType: 'Black & white interior with cream paper',
+      trimSize: '6 x 9 in',
+      bleed: 'No Bleed',
+      coverFinish: 'Matte',
+    },
     pricing: {
       marketplace: 'amazon.co.uk',
       royaltyPlan: '70',
-      listPriceGbp: 2.99,
+      listPriceGbp: 8.99,
       enrollKdpSelect: false,
     },
     automation: {
@@ -2023,7 +2039,11 @@ export default function App() {
                         </div>
 
                         <div className="field full">
-                          <label htmlFor="cover-path">Cover Image (.jpg, .png, .webp)</label>
+                          <label htmlFor="cover-path">
+                            {draft.format === 'paperback'
+                              ? 'Cover File (.pdf wrap-around for direct KDP print upload, or .jpg/.png front cover for KDP Cover Creator)'
+                              : 'Cover Image (.jpg, .png, .webp — auto-converted to JPG for KDP)'}
+                          </label>
                           <div className="file-row">
                             <input
                               id="cover-path"
@@ -2084,6 +2104,128 @@ export default function App() {
                             Enable Digital Rights Management (DRM) on Kindle eBook
                           </label>
                         </div>
+
+                        {draft.format === 'paperback' && (
+                          <div className="field full" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                            <div className="pane-label" style={{ marginBottom: 8 }}>
+                              Paperback Print Options (Auto-Filled on KDP Print Content Tab)
+                            </div>
+                            <div className="grid-form">
+                              <div className="field full">
+                                <label className="checkbox-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={draft.paperback?.useFreeKdpIsbn ?? true}
+                                    onChange={(e) =>
+                                      setDraft({
+                                        ...draft,
+                                        paperback: {
+                                          useFreeKdpIsbn: e.target.checked,
+                                          inkAndPaperType: draft.paperback?.inkAndPaperType ?? 'Black & white interior with cream paper',
+                                          trimSize: draft.paperback?.trimSize ?? '6 x 9 in',
+                                          bleed: draft.paperback?.bleed ?? 'No Bleed',
+                                          coverFinish: draft.paperback?.coverFinish ?? 'Matte',
+                                        },
+                                      })
+                                    }
+                                  />
+                                  Assign a Free KDP ISBN automatically (recommended)
+                                </label>
+                              </div>
+                              <div className="field">
+                                <label htmlFor="pb-ink">Ink &amp; Paper Type</label>
+                                <select
+                                  id="pb-ink"
+                                  value={draft.paperback?.inkAndPaperType ?? 'Black & white interior with cream paper'}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      paperback: {
+                                        useFreeKdpIsbn: draft.paperback?.useFreeKdpIsbn ?? true,
+                                        inkAndPaperType: e.target.value,
+                                        trimSize: draft.paperback?.trimSize ?? '6 x 9 in',
+                                        bleed: draft.paperback?.bleed ?? 'No Bleed',
+                                        coverFinish: draft.paperback?.coverFinish ?? 'Matte',
+                                      },
+                                    })
+                                  }
+                                >
+                                  <option value="Black & white interior with cream paper">Black &amp; white interior with cream paper (Standard Novel)</option>
+                                  <option value="Black & white interior with white paper">Black &amp; white interior with white paper</option>
+                                  <option value="Standard color interior with white paper">Standard color interior with white paper</option>
+                                  <option value="Premium color interior with white paper">Premium color interior with white paper</option>
+                                </select>
+                              </div>
+                              <div className="field">
+                                <label htmlFor="pb-trim">Trim Size</label>
+                                <select
+                                  id="pb-trim"
+                                  value={draft.paperback?.trimSize ?? '6 x 9 in'}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      paperback: {
+                                        useFreeKdpIsbn: draft.paperback?.useFreeKdpIsbn ?? true,
+                                        inkAndPaperType: draft.paperback?.inkAndPaperType ?? 'Black & white interior with cream paper',
+                                        trimSize: e.target.value,
+                                        bleed: draft.paperback?.bleed ?? 'No Bleed',
+                                        coverFinish: draft.paperback?.coverFinish ?? 'Matte',
+                                      },
+                                    })
+                                  }
+                                >
+                                  <option value="6 x 9 in">6 x 9 in (Standard Paperback)</option>
+                                  <option value="5.5 x 8.5 in">5.5 x 8.5 in (Digest Novel)</option>
+                                  <option value="5 x 8 in">5 x 8 in (Compact Novel)</option>
+                                </select>
+                              </div>
+                              <div className="field">
+                                <label htmlFor="pb-bleed">Bleed Settings</label>
+                                <select
+                                  id="pb-bleed"
+                                  value={draft.paperback?.bleed ?? 'No Bleed'}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      paperback: {
+                                        useFreeKdpIsbn: draft.paperback?.useFreeKdpIsbn ?? true,
+                                        inkAndPaperType: draft.paperback?.inkAndPaperType ?? 'Black & white interior with cream paper',
+                                        trimSize: draft.paperback?.trimSize ?? '6 x 9 in',
+                                        bleed: e.target.value,
+                                        coverFinish: draft.paperback?.coverFinish ?? 'Matte',
+                                      },
+                                    })
+                                  }
+                                >
+                                  <option value="No Bleed">No Bleed (Standard Text)</option>
+                                  <option value="Bleed (PDF only)">Bleed (Full-Page Art / PDF Only)</option>
+                                </select>
+                              </div>
+                              <div className="field">
+                                <label htmlFor="pb-finish">Paperback Cover Finish</label>
+                                <select
+                                  id="pb-finish"
+                                  value={draft.paperback?.coverFinish ?? 'Matte'}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      paperback: {
+                                        useFreeKdpIsbn: draft.paperback?.useFreeKdpIsbn ?? true,
+                                        inkAndPaperType: draft.paperback?.inkAndPaperType ?? 'Black & white interior with cream paper',
+                                        trimSize: draft.paperback?.trimSize ?? '6 x 9 in',
+                                        bleed: draft.paperback?.bleed ?? 'No Bleed',
+                                        coverFinish: e.target.value,
+                                      },
+                                    })
+                                  }
+                                >
+                                  <option value="Matte">Matte (Soft Classic Finish)</option>
+                                  <option value="Glossy">Glossy (Bright Sheen)</option>
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 

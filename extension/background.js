@@ -591,40 +591,86 @@ async function processNextJob() {
                 }
               }
 
-              // === TAB 2: CONTENT ===
-              const isContent = /\/content/i.test(url) || Boolean(document.querySelector('#data-assets-interior-file-upload-AjaxInput, #data-assets-cover-choice-upload')) || /upload a cover you already have/i.test(document.body?.innerText || '');
+              // === TAB 2: CONTENT (eBook + Paperback Print) ===
+              const isPaperback = /paperback/i.test(String(b.format || '')) || /paperback\s+content/i.test(document.body?.innerText || '');
+              const isContent = /\/content/i.test(url) || Boolean(document.querySelector('#data-assets-interior-file-upload-AjaxInput, #data-print-book-publisher-interior-file-upload-AjaxInput, #data-assets-cover-choice-upload')) || /upload a cover you already have|print isbn|paperback manuscript/i.test(document.body?.innerText || '');
               if (isContent) {
-                // DRM toggle
-                clickRadioOrCheckbox(
-                  b.enableDrm
-                    ? ['#data-drm-yes', 'input[name*="drm" i][value="true"]']
-                    : ['#data-drm-no', 'input[name*="drm" i][value="false"]'],
-                  b.enableDrm
-                    ? [/yes,\s*apply digital rights management/i]
-                    : [/no,\s*do not apply digital rights management/i],
-                  `DRM (${b.enableDrm ? 'Yes' : 'No'})`
-                );
+                if (isPaperback) {
+                  // Paperback 1: Free KDP ISBN
+                  if (b.paperback?.useFreeKdpIsbn !== false) {
+                    const freeIsbnBtn = Array.from(document.querySelectorAll('button, input[type="button"], a')).find((el) =>
+                      /get a free kdp isbn/i.test((el.textContent || el.value || '').trim())
+                    );
+                    if (freeIsbnBtn && !freeIsbnBtn.disabled) {
+                      freeIsbnBtn.click();
+                      await new Promise((r) => setTimeout(r, 600));
+                      const assignBtn = Array.from(document.querySelectorAll('button, input[type="button"]')).find((el) =>
+                        /assign isbn/i.test((el.textContent || el.value || '').trim())
+                      );
+                      if (assignBtn && !assignBtn.disabled) {
+                        assignBtn.click();
+                        await new Promise((r) => setTimeout(r, 500));
+                      }
+                      filled.push('Free KDP ISBN');
+                    }
+                  }
+
+                  // Paperback 2: Ink & paper type
+                  const inkText = String(b.paperback?.inkAndPaperType || 'Black & white interior with cream paper');
+                  if (/cream/i.test(inkText)) {
+                    clickRadioOrCheckbox([], [/black\s*&\s*white.*cream/i], 'Paper: B&W Cream');
+                  } else if (/white/i.test(inkText)) {
+                    clickRadioOrCheckbox([], [/black\s*&\s*white.*white/i], 'Paper: B&W White');
+                  } else if (/premium/i.test(inkText)) {
+                    clickRadioOrCheckbox([], [/premium color/i], 'Paper: Premium Color');
+                  } else if (/standard color/i.test(inkText)) {
+                    clickRadioOrCheckbox([], [/standard color/i], 'Paper: Standard Color');
+                  }
+
+                  // Paperback 3: Bleed & Cover Finish
+                  const wantBleed = /bleed/i.test(String(b.paperback?.bleed || 'No Bleed')) && !/^no\s/i.test(String(b.paperback?.bleed || 'No Bleed'));
+                  clickRadioOrCheckbox([], [wantBleed ? /^bleed\s*\(pdf only\)/i : /^no bleed$/i], `Bleed: ${wantBleed ? 'Bleed' : 'No Bleed'}`);
+
+                  const wantGlossy = /glossy/i.test(String(b.paperback?.coverFinish || 'Matte'));
+                  clickRadioOrCheckbox([], [wantGlossy ? /^glossy$/i : /^matte$/i], `Cover Finish: ${wantGlossy ? 'Glossy' : 'Matte'}`);
+                } else {
+                  // eBook DRM toggle
+                  clickRadioOrCheckbox(
+                    b.enableDrm
+                      ? ['#data-drm-yes', 'input[name*="drm" i][value="true"]']
+                      : ['#data-drm-no', 'input[name*="drm" i][value="false"]'],
+                    b.enableDrm
+                      ? [/yes,\s*apply digital rights management/i]
+                      : [/no,\s*do not apply digital rights management/i],
+                    `DRM (${b.enableDrm ? 'Yes' : 'No'})`
+                  );
+                }
 
                 // Manuscript file upload via DataTransfer (0 file-picker clicks!)
                 attachFileViaDataTransfer(
-                  ['#data-assets-interior-file-upload-AjaxInput', '#data-print-book-publisher-interior-file-upload-AjaxInput', 'input[type="file"][id*="interior" i]', 'input[type="file"][accept*="doc"]'],
+                  ['#data-assets-interior-file-upload-AjaxInput', '#data-print-book-publisher-interior-file-upload-AjaxInput', 'input[type="file"][id*="interior" i]', 'input[type="file"][accept*="doc"]', 'input[type="file"][accept*="pdf"]'],
                   msFile,
-                  'Manuscript Upload'
+                  isPaperback ? 'Paperback Manuscript Upload' : 'Manuscript Upload'
                 );
 
-                // Cover choice -> Upload cover (wait for KDP to reveal file input) -> attach JPG cover file
+                // Cover choice -> Upload cover (Paperback requires print-ready PDF; eBook takes JPG/TIFF)
                 if (covFile && covFile.ok) {
-                  clickRadioOrCheckbox(
-                    ['#data-assets-cover-choice-upload', 'input[type="radio"][value*="UPLOAD" i]', 'input[id*="cover-choice-upload" i]'],
-                    [/upload a cover you already have/i],
-                    'Cover Choice (Upload)'
-                  );
-                  await new Promise((r) => setTimeout(r, 450));
-                  attachFileViaDataTransfer(
-                    ['#data-assets-cover-file-upload-AjaxInput', '#data-print-book-publisher-cover-file-upload-AjaxInput', 'input[type="file"][id*="cover" i]', 'input[type="file"][accept*="image"]', 'input[type="file"][accept*="jpg" i]'],
-                    covFile,
-                    'Cover Upload'
-                  );
+                  const isPdfCover = Boolean(covFile.isPdf) || /\.pdf$/i.test(covFile.fileName || '');
+                  if (isPaperback && !isPdfCover) {
+                    notes.push('Paperback Note: Direct paperback cover upload requires a full wrap-around print PDF. Use "Launch Cover Creator" in KDP to wrap your front-cover JPG automatically, or attach a print-ready PDF cover.');
+                  } else {
+                    clickRadioOrCheckbox(
+                      ['#data-assets-cover-choice-upload', '#data-print-book-publisher-cover-choice-upload', 'input[type="radio"][value*="UPLOAD" i]', 'input[id*="cover-choice-upload" i]'],
+                      [/upload a cover you already have/i],
+                      'Cover Choice (Upload)'
+                    );
+                    await new Promise((r) => setTimeout(r, 450));
+                    attachFileViaDataTransfer(
+                      ['#data-assets-cover-file-upload-AjaxInput', '#data-print-book-publisher-cover-file-upload-AjaxInput', 'input[type="file"][id*="cover" i]', 'input[type="file"][accept*="image"]', 'input[type="file"][accept*="pdf"]'],
+                      covFile,
+                      isPaperback ? 'Paperback PDF Cover Upload' : 'Cover Upload'
+                    );
+                  }
                 }
 
                 // AI-Generated Content disclosure (top-level Yes/No + granular Texts/Images/Translations dropdowns + tool name boxes)

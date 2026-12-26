@@ -8,15 +8,25 @@ namespace DtwBookPublisher.Core.Models;
 public sealed class BookProject
 {
     public string ProjectId { get; set; } = Guid.NewGuid().ToString();
-    public string Format { get; set; } = "ebook";
+    public string Format { get; set; } = "paperback";
     public BookMetadata Metadata { get; set; } = new();
     public BookAssets Assets { get; set; } = new();
+    public PaperbackOptions Paperback { get; set; } = new();
     public BookPricing Pricing { get; set; } = new();
     public AutomationGuardOptions Automation { get; set; } = new();
     public List<StoryBibleEntry> StoryBible { get; set; } = [];
     public bool FinalEditorialPassCompleted { get; set; }
     public KdpPipelineStage Stage { get; set; } = KdpPipelineStage.Draft;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class PaperbackOptions
+{
+    public bool UseFreeKdpIsbn { get; set; } = true;
+    public string InkAndPaperType { get; set; } = "Black & white interior with cream paper";
+    public string TrimSize { get; set; } = "6 x 9 in";
+    public string Bleed { get; set; } = "No Bleed";
+    public string CoverFinish { get; set; } = "Matte";
 }
 
 public sealed class StoryBibleEntry
@@ -64,7 +74,7 @@ public sealed class BookPricing
 {
     public string Marketplace { get; set; } = "amazon.co.uk";
     public string RoyaltyPlan { get; set; } = "70";
-    public decimal ListPriceGbp { get; set; } = 2.99m;
+    public decimal ListPriceGbp { get; set; } = 8.99m;
     public bool EnrollKdpSelect { get; set; }
 }
 
