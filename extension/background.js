@@ -709,13 +709,38 @@ async function processNextJob() {
                   }
                 }
 
-                // If KDP shows the post-upload confirmation checkbox ("By clicking this, I confirm that my answers are accurate"), tick it
-                await new Promise((r) => setTimeout(r, 300));
+                // Accessibility Features: default to "None of the informative images include alternative text" for standard novels
                 clickRadioOrCheckbox(
-                  ['input[type="checkbox"][id*="confirm" i]', 'input[type="checkbox"][name*="confirm" i]', 'input[type="checkbox"][id*="ai" i]'],
-                  [/confirm that my answers are accurate/i, /answers are accurate/i],
-                  'AI Accuracy Confirmation'
+                  [],
+                  [/none of the informative images include alternative text/i],
+                  'Accessibility (No Informative Images)'
                 );
+
+                // Tick ALL post-upload confirmation checkboxes ("By clicking this, I confirm that my answers are accurate")
+                // KDP renders one under AI-Generated Content AND a second one under Accessibility Features!
+                await new Promise((r) => setTimeout(r, 350));
+                let confirmCount = 0;
+                const allCheckboxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+                for (const cb of allCheckboxes) {
+                  const containerText = (cb.closest('label, div, section, fieldset')?.textContent || '');
+                  if (/confirm that my answers are accurate|answers are accurate/i.test(containerText)) {
+                    if (!cb.checked && !cb.disabled) {
+                      cb.click();
+                      cb.checked = true;
+                      cb.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                    confirmCount++;
+                  }
+                }
+                if (confirmCount > 0) {
+                  filled.push(`Accuracy Confirmations (${confirmCount})`);
+                }
+
+                // Report KDP Online Preview / Quality Check status if visible
+                const qcMatch = (document.body?.innerText || '').match(/(Running quality check[^\n]*|We found \d+ possible spelling errors[^\n]*|No spelling errors found[^\n]*)/i);
+                if (qcMatch) {
+                  notes.push(`KDP Quality Check: ${qcMatch[1].trim()}`);
+                }
 
                 // ALWAYS default to Save as Draft on Content so uploads settle safely before user proceeds
                 const savedContentDraft = clickSafeButton(/^save as draft$/i);
