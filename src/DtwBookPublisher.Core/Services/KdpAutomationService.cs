@@ -11,10 +11,12 @@ namespace DtwBookPublisher.Core.Services;
 public sealed class KdpAutomationService
 {
     private readonly KdpDomSelectors _selectors;
+    private readonly PersistentBrowserSession _browserSession;
 
-    public KdpAutomationService(KdpDomSelectors? selectors = null)
+    public KdpAutomationService(KdpDomSelectors? selectors = null, PersistentBrowserSession? browserSession = null)
     {
         _selectors = selectors ?? new KdpDomSelectors();
+        _browserSession = browserSession ?? new PersistentBrowserSession();
     }
 
     /// <summary>
@@ -141,31 +143,24 @@ public sealed class KdpAutomationService
 
         _selectors.RequireVerifiedSelectors();
 
-        Directory.CreateDirectory(profileDir);
+        Log("Navigation", "Opening Amazon KDP Bookshelf in persistent Chrome tab (token-free URL).");
+        var page = await _browserSession.GetOrOpenTabAsync(
+            "https://kdp.amazon.com",
+            _selectors.BookshelfUrl,
+            profileDir,
+            cancellationToken).ConfigureAwait(false);
 
-        using var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
-        await using var context = await LaunchPersistentBrowserAsync(playwright, profileDir).ConfigureAwait(false);
-
-        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync().ConfigureAwait(false);
-        await page.BringToFrontAsync().ConfigureAwait(false);
-        Log("Navigation", "Navigating to Amazon KDP Bookshelf (token-free canonical URL).");
-        await page.GotoAsync(_selectors.BookshelfUrl, new PageGotoOptions
-        {
-            WaitUntil = WaitUntilState.DOMContentLoaded,
-            Timeout = 30000
-        }).ConfigureAwait(false);
-
-        // Auth guard: never automate Amazon credentials or 2FA.
+        // Auth guard: never automate Amazon credentials or 2FA. Leave Chrome open so user can sign in.
         if (page.Url.Contains("ap/signin", StringComparison.OrdinalIgnoreCase) ||
             page.Url.Contains("ap/mfa", StringComparison.OrdinalIgnoreCase) ||
             page.Url.Contains("ap/cvf", StringComparison.OrdinalIgnoreCase))
         {
-            Log("AuthGuard", "KDP session is not authenticated. Sign in manually in the open browser window, then re-run.", isGuard: true);
+            Log("AuthGuard", "KDP sign-in page is open in Chrome. Sign in once manually, then click 'Send Book to Amazon KDP' again.", isGuard: true);
             return new KdpRunResult(
                 Succeeded: false,
                 FinalStage: KdpPipelineStage.BlockedAtPublishGuard,
                 StoppedAtSaveAsDraft: false,
-                Summary: "KDP requires manual sign-in. Sign in once in the browser window; the persistent profile will remember your session.",
+                Summary: "KDP sign-in window is open in Chrome. Sign in once manually, then click Send Book to Amazon KDP again — your session will be remembered.",
                 Logs: logs);
         }
 
@@ -229,18 +224,12 @@ public sealed class KdpAutomationService
 
         var profileDir = string.IsNullOrWhiteSpace(userDataDir) ? GetDefaultUserDataDir() : userDataDir;
         ValidateUserDataDirectory(profileDir);
-        Directory.CreateDirectory(profileDir);
 
-        using var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
-        await using var context = await LaunchPersistentBrowserAsync(playwright, profileDir).ConfigureAwait(false);
-        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync().ConfigureAwait(false);
-        await page.BringToFrontAsync().ConfigureAwait(false);
-
-        await page.GotoAsync(_selectors.BookshelfUrl, new PageGotoOptions
-        {
-            WaitUntil = WaitUntilState.DOMContentLoaded,
-            Timeout = 30000
-        }).ConfigureAwait(false);
+        var page = await _browserSession.GetOrOpenTabAsync(
+            "https://kdp.amazon.com",
+            _selectors.BookshelfUrl,
+            profileDir,
+            cancellationToken).ConfigureAwait(false);
 
         var sanitizedUrl = StripQueryString(page.Url);
         Log("DomRecon", $"Opened sanitized KDP URL: {sanitizedUrl}");
@@ -295,33 +284,6 @@ public sealed class KdpAutomationService
         }
         var q = url.IndexOf('?', StringComparison.Ordinal);
         return q >= 0 ? url[..q] : url;
-    }
-
-    private static async Task<IBrowserContext> LaunchPersistentBrowserAsync(IPlaywright playwright, string profileDir)
-    {
-        try
-        {
-            return await playwright.Chromium.LaunchPersistentContextAsync(
-                profileDir,
-                new BrowserTypeLaunchPersistentContextOptions
-                {
-                    Headless = false,
-                    Channel = "chrome",
-                    SlowMo = 150,
-                    ViewportSize = ViewportSize.NoViewport
-                }).ConfigureAwait(false);
-        }
-        catch
-        {
-            return await playwright.Chromium.LaunchPersistentContextAsync(
-                profileDir,
-                new BrowserTypeLaunchPersistentContextOptions
-                {
-                    Headless = false,
-                    SlowMo = 150,
-                    ViewportSize = ViewportSize.NoViewport
-                }).ConfigureAwait(false);
-        }
     }
 
     private async Task FillDetailsTabAsync(

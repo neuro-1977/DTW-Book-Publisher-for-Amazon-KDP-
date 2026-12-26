@@ -635,14 +635,24 @@ export default function App() {
             <h2 className="section-title">
               {draft.metadata.title || 'Untitled Book Draft'}
             </h2>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={busy}
-              onClick={() => void handleSaveDraft()}
-            >
-              Save Local Draft
-            </button>
+            <div className="topbar-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                onClick={() => void handleSaveDraft()}
+              >
+                Save Local Draft
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={busy}
+                onClick={() => void handleRunPipeline('live')}
+              >
+                Send Book to Amazon KDP (Safe Draft)
+              </button>
+            </div>
           </div>
 
           <div className="tab-bar" role="tablist">
@@ -1072,17 +1082,9 @@ export default function App() {
                   type="button"
                   className="btn-primary"
                   disabled={busy}
-                  onClick={() => void handleRunPipeline('simulate')}
-                >
-                  Run Safe Dry-Run Simulation (Stops at Draft)
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy}
                   onClick={() => void handleRunPipeline('live')}
                 >
-                  Launch Live KDP Draft Run (Playwright)
+                  Send Book to Amazon KDP (Open Chrome &amp; Fill Draft)
                 </button>
                 <button
                   type="button"
@@ -1090,7 +1092,15 @@ export default function App() {
                   disabled={busy}
                   onClick={() => void handleInspectKdpDom()}
                 >
-                  Open KDP &amp; Inspect Live Selectors
+                  Open KDP Bookshelf &amp; Inspect Selectors
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  onClick={() => void handleRunPipeline('simulate')}
+                >
+                  Offline Check (No Browser)
                 </button>
               </div>
             </div>

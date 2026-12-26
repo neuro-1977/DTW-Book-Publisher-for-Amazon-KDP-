@@ -41,6 +41,7 @@ public static class Program
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
+        builder.Services.AddSingleton<PersistentBrowserSession>();
         builder.Services.AddSingleton<KdpAutomationService>();
         builder.Services.AddSingleton<GeminiPartnerService>();
 
@@ -58,7 +59,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.2.0",
+            version = "0.2.1",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
