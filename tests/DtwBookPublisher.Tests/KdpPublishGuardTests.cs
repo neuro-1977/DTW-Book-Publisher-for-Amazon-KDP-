@@ -151,8 +151,23 @@ public sealed class KdpPublishGuardTests
 
         Assert.True(result.Succeeded);
         Assert.True(result.StoppedAtSaveAsDraft);
-        Assert.Equal(KdpPipelineStage.SavedAsDraft, result.FinalStage);
+        Assert.Equal(KdpPipelineStage.Draft, result.FinalStage);
+        Assert.Contains("No Amazon KDP draft", result.Summary, StringComparison.Ordinal);
         Assert.Contains(result.Logs, entry => entry.Stage == "HardStopGuard" && entry.Message.Contains("NEVER clicked", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void DraftClickWithoutServerReadbackCannotClaimSavedBook()
+    {
+        var clicked = KdpAutomationService.BuildUnverifiedSaveAsDraftResult(true, []);
+        Assert.False(clicked.Succeeded);
+        Assert.True(clicked.StoppedAtSaveAsDraft);
+        Assert.Equal(KdpPipelineStage.PricingConfigured, clicked.FinalStage);
+        Assert.Contains("unverified", clicked.Summary, StringComparison.OrdinalIgnoreCase);
+        var unavailable = KdpAutomationService.BuildUnverifiedSaveAsDraftResult(false, []);
+        Assert.False(unavailable.Succeeded);
+        Assert.False(unavailable.StoppedAtSaveAsDraft);
+        Assert.Equal(KdpPipelineStage.Draft, unavailable.FinalStage);
     }
 
     [Fact]
