@@ -59,7 +59,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.2.1",
+            version = "0.3.0",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
@@ -171,6 +171,60 @@ public static class Program
         {
             var result = await partner.OpenPartnerAsync(request.Prompt, cancellationToken: ct).ConfigureAwait(false);
             return Results.Ok(result);
+        });
+
+        app.MapGet("/api/manuscript", (string? path) =>
+        {
+            try
+            {
+                var doc = ManuscriptService.Load(path ?? string.Empty);
+                return Results.Ok(doc);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/manuscript/save", (SaveManuscriptRequest request) =>
+        {
+            try
+            {
+                var targetPath = string.IsNullOrWhiteSpace(request.FilePath)
+                    ? ManuscriptService.GetDefaultManuscriptPath(request.ProjectId ?? string.Empty)
+                    : request.FilePath.Trim();
+
+                var saved = ManuscriptService.Save(targetPath, request.Content ?? string.Empty);
+                return Results.Ok(saved);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/gemini/inline-assist", async (InlineAssistRequest request, GeminiPartnerService partner, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(request.SelectedText))
+            {
+                return Results.BadRequest(new { ok = false, error = "Highlight a sentence or paragraph first." });
+            }
+
+            var prompt = GeminiPromptCatalog.RenderInlineEditPrompt(
+                request.Mode ?? "rewrite",
+                request.SelectedText,
+                request.Project,
+                request.SurroundingContext);
+
+            var launch = await partner.OpenPartnerAsync(prompt, cancellationToken: ct).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                launch.Succeeded,
+                launch.PromptPrefilled,
+                launch.Url,
+                launch.Message,
+                renderedPrompt = prompt
+            });
         });
 
         app.MapGet("/api/projects/{id}/cover-preview", (string id, ProjectStore store) =>
@@ -328,4 +382,6 @@ public static class Program
     private sealed record PickFileRequest(string Kind);
     private sealed record RenderPromptRequest(string PromptId, BookProject? Project, string? Excerpt);
     private sealed record OpenGeminiRequest(string? Prompt);
+    private sealed record SaveManuscriptRequest(string? ProjectId, string? FilePath, string? Content);
+    private sealed record InlineAssistRequest(string? Mode, string? SelectedText, BookProject? Project, string? SurroundingContext);
 }

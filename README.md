@@ -1,15 +1,15 @@
 # DTW Book Publisher for Amazon KDP
 
-A local desktop companion app for Auntie DTW to prepare her self-written books and automate Amazon Kindle Direct Publishing (KDP) uploads reliably — eliminating £250/book third-party upload fees while keeping full human authorship.
+A local desktop companion app for independent authors to edit self-written manuscripts, design covers, and automate Amazon Kindle Direct Publishing (KDP) uploads reliably — eliminating £250/book third-party upload fees while keeping full human authorship.
 
 ## Non-Negotiable Safety & Hygiene Guardrails
 
 1. **STRICT PUBLIC REPO HYGIENE:** This repository is **PUBLIC**.
-   **NEVER** commit Amazon KDP session URLs containing `?token=...`, cookies, Playwright `storageState.json`, `user-data-dir` / browser profiles, API keys, Auntie DTW's personal or tax details, manuscripts, covers, or Amazon customer/account IDs.
+   **NEVER** commit Amazon KDP session URLs containing `?token=...`, cookies, Playwright `storageState.json`, `user-data-dir` / browser profiles, API keys, author personal or tax details, manuscripts, covers, or Amazon customer/account IDs.
 2. **HARD STOP GUARD (`StopBeforePublish = true` / `DryRun = true`):**
    Amazon KDP has **no sandbox environment**. Automated test runs and the default pipeline **ALWAYS** stop at **"Save as Draft"** and refuse to click the final Publish button (`KdpPublishGuardException`).
 3. **Human Authorship Boundary:**
-   Auntie DTW writes her own prose. Any Phase 2 editorial continuity checks or cover-art prompting are strictly advisory/asset-support only.
+   The author writes their own prose. Built-in editorial continuity checks, inline rewrite suggestions, and cover-art prompting are strictly advisory/asset-support only.
 
 ## Tech Stack (Law 39: Native C#/.NET First)
 

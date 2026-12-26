@@ -1,7 +1,7 @@
 # DTW Book Publisher — Architecture & Engineering Verdict
 
-**Status:** Phase 0 Scaffold Complete (Ready for Phase 1 Live KDP DOM Recon)  
-**Target User:** Auntie DTW (Single-click local desktop publisher)  
+**Status:** Active Local Desktop Application (C#/.NET 9.0 + WebView2 + Playwright + React)  
+**Target User:** Independent authors (Single-click local desktop publisher)  
 **Safety Mode:** `StopBeforePublish = true`, `DryRun = true` (Hard-Stop at *Save as Draft*)
 
 ---
@@ -14,7 +14,7 @@
    - **React + TypeScript + Vite** provides a calm, dark-mode-by-default desktop UI with clear 3-step publishing status and a collapsible Playwright execution log.
 2. **Standalone App vs. Mostly Armless IDE Surface:**
    - **Verdict:** Build and ship as a **standalone, decoupled desktop/local-host application** (`D:\_Code_\DTW-Book-Publisher-for-Amazon-KDP-`) that registers cleanly in Mostly Armless Source Control for development oversight, rather than embedding into `MA-Dev`.
-   - **Why:** Auntie DTW needs a simple, zero-clutter installer on her own PC with zero dependency on Serenity's internal PostgreSQL brain or developer IDE.
+   - **Why:** The author needs a simple, zero-clutter installer on their own PC with zero dependency on Serenity's internal PostgreSQL brain or developer IDE.
 3. **Target v1 Scope vs. Phase 2:**
    - **v1 Scope (Now):** Deterministic KDP Uploader + My Books local project store (Bookshelf → Tab 1 Details & AI Disclosure → Tab 2 Content/Manuscript/Cover → Tab 3 Pricing → **Save as Draft** hard-stop).
    - **Phase 2 Scope (Deferred):** Integrated Writing Surface and optional free browser-tab LLM bridge (or local Qwen 9B seam) for read-only chapter continuity checks and cover-art prompting.
@@ -24,7 +24,7 @@
 ## 2. System Topology
 
 ```text
-[ Auntie DTW Desktop UI (React / TypeScript / Vite) ]
+[ DTW Book Publisher Desktop UI (React / TypeScript / Vite in WebView2) ]
         │
         ▼  (Loopback HTTP: http://127.0.0.1:5215/api/*)
 [ DTW Local Host (ASP.NET Core / .NET 9.0) ]

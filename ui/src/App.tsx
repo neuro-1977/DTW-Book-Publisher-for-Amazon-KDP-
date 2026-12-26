@@ -97,10 +97,10 @@ function createBlankProject(sample = false): BookProject {
     format: 'ebook',
     metadata: {
       language: 'English',
-      title: sample ? "The Lantern at Moor's Edge (Test Draft)" : '',
+      title: sample ? "The Lantern at Moor's Edge (Sample)" : '',
       subtitle: sample ? 'A Coastal Village Mystery' : '',
-      authorFirstName: sample ? 'Auntie' : '',
-      authorLastName: sample ? 'DTW' : '',
+      authorFirstName: sample ? 'Eleanor' : '',
+      authorLastName: sample ? 'Vance' : '',
       descriptionHtml: sample
         ? '<p>A quiet coastal village holds a lantern-lit secret from fifty winters ago.</p>'
         : '',
@@ -151,6 +151,12 @@ export default function App() {
   const [selectedPromptId, setSelectedPromptId] = useState<string>('editorial-warmup');
   const [excerptText, setExcerptText] = useState<string>('');
   const [renderedPrompt, setRenderedPrompt] = useState<string>('');
+  const [manuscriptText, setManuscriptText] = useState<string>('');
+  const [manuscriptSelection, setManuscriptSelection] = useState<{
+    start: number;
+    end: number;
+    text: string;
+  }>({ start: 0, end: 0, text: '' });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -205,9 +211,161 @@ export default function App() {
     setCategoriesText((project.metadata.categories ?? []).join('\n'));
     setEditorTab('details');
     setNotice(null);
+    setManuscriptText('');
+    setManuscriptSelection({ start: 0, end: 0, text: '' });
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
+    if (project.assets.manuscriptPath?.trim()) {
+      void loadManuscriptContent(project.assets.manuscriptPath.trim(), true);
+    }
   }
+
+  async function loadManuscriptContent(filePath: string, silent = false) {
+    if (!filePath.trim()) {
+      if (!silent) setNotice({ text: 'Attach a .docx, .txt, or .md file first, or start typing below to create a new .docx.' });
+      return;
+    }
+    try {
+      const res = await fetch(`/api/manuscript?path=${encodeURIComponent(filePath.trim())}`);
+      const data = await res.json();
+      if (!res.ok) {
+        if (!silent) setNotice({ text: data.error || 'Could not load manuscript into editor.', isError: true });
+        return;
+      }
+      setManuscriptText(data.content || '');
+      setManuscriptSelection({ start: 0, end: 0, text: '' });
+      if (!silent) {
+        setNotice({ text: `Loaded manuscript (${data.wordCount ?? 0} words) into the editor.` });
+      }
+    } catch {
+      if (!silent) setNotice({ text: 'Could not read manuscript from local host.', isError: true });
+    }
+  }
+
+  async function handleSaveManuscript() {
+    if (!draft) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/manuscript/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: draft.projectId,
+          filePath: draft.assets.manuscriptPath,
+          content: manuscriptText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not save manuscript.', isError: true });
+        return;
+      }
+      const updatedDraft: BookProject = {
+        ...draft,
+        assets: { ...draft.assets, manuscriptPath: data.filePath },
+      };
+      setDraft(updatedDraft);
+      void checkLocalFile(data.filePath, setManuscriptInfo);
+      await fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedDraft),
+      }).catch(() => {});
+      setNotice({
+        text: `Saved manuscript (${data.wordCount ?? 0} words) to ${data.filePath}`,
+      });
+    } catch {
+      setNotice({ text: 'Local host unavailable while saving manuscript.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleManuscriptSelect(e: React.SyntheticEvent<HTMLTextAreaElement>) {
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    const selected = end > start ? el.value.slice(start, end) : '';
+    setManuscriptSelection({ start, end, text: selected });
+  }
+
+  async function handleInlineAssist(mode: 'rewrite' | 'continuity' | 'flow') {
+    if (!draft) return;
+    const selected = manuscriptSelection.text.trim();
+    if (!selected) {
+      setNotice({ text: 'Highlight a sentence or paragraph in the manuscript editor first.', isError: true });
+      return;
+    }
+
+    const ctxStart = Math.max(0, manuscriptSelection.start - 400);
+    const ctxEnd = Math.min(manuscriptText.length, manuscriptSelection.end + 400);
+    const surrounding = manuscriptText.slice(ctxStart, ctxEnd);
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/gemini/inline-assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          selectedText: selected,
+          project: draft,
+          surroundingContext: surrounding,
+        }),
+      });
+      const data = await res.json();
+      if (data.renderedPrompt && navigator.clipboard) {
+        await navigator.clipboard.writeText(data.renderedPrompt).catch(() => {});
+      }
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'InlineEditorial',
+          message: data.message || `Sent ${mode} request to Gemini Partner.`,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({
+        text: data.message || 'Sent highlighted passage to Gemini Partner.',
+        isError: !res.ok || data.succeeded === false,
+      });
+    } catch {
+      setNotice({ text: 'Could not reach Gemini Partner for inline suggestion.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasteRewriteIntoSelection() {
+    if (manuscriptSelection.end <= manuscriptSelection.start) {
+      setNotice({ text: 'Highlight the passage you want to replace first.', isError: true });
+      return;
+    }
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip) {
+        setNotice({ text: 'Clipboard is empty — copy a suggested rewrite from Gemini first.', isError: true });
+        return;
+      }
+      const next =
+        manuscriptText.slice(0, manuscriptSelection.start) +
+        clip +
+        manuscriptText.slice(manuscriptSelection.end);
+      setManuscriptText(next);
+      setManuscriptSelection({ start: manuscriptSelection.start, end: manuscriptSelection.start + clip.length, text: '' });
+      setNotice({ text: 'Replaced highlighted passage with clipboard text. Click Save Manuscript (.docx) to keep changes.' });
+    } catch {
+      setNotice({ text: 'Clipboard read blocked — press Ctrl+V directly inside the editor.', isError: true });
+    }
+  }
+
+  const manuscriptWordCount = useMemo(() => {
+    const trimmed = manuscriptText.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  }, [manuscriptText]);
 
   async function checkLocalFile(path: string, setter: (info: FileCheckInfo | null) => void) {
     if (!path.trim()) {
@@ -333,6 +491,7 @@ export default function App() {
         if (kind === 'manuscript') {
           setDraft({ ...draft, assets: { ...draft.assets, manuscriptPath: data.path } });
           void checkLocalFile(data.path, setManuscriptInfo);
+          void loadManuscriptContent(data.path, true);
         } else {
           setCoverDims(null);
           setDraft({ ...draft, assets: { ...draft.assets, coverPath: data.path } });
@@ -992,6 +1151,88 @@ export default function App() {
                   />
                   Enable Digital Rights Management (DRM) on Kindle eBook
                 </label>
+              </div>
+
+              <div className="field full editor-section">
+                <div className="section-header" style={{ margin: '0 0 8px' }}>
+                  <div>
+                    <h3 className="card-title">In-App Manuscript Editor (.docx / .txt)</h3>
+                    <p className="card-meta" style={{ marginBottom: 0 }}>
+                      Edit your manuscript directly and save back to a KDP-ready Word{' '}
+                      <code>.docx</code> file ({manuscriptWordCount.toLocaleString()} words).
+                    </p>
+                  </div>
+                  <div className="topbar-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy || !draft.assets.manuscriptPath.trim()}
+                      onClick={() => void loadManuscriptContent(draft.assets.manuscriptPath)}
+                    >
+                      Load Attached File
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={busy}
+                      onClick={() => void handleSaveManuscript()}
+                    >
+                      Save Manuscript (.docx)
+                    </button>
+                  </div>
+                </div>
+
+                <div className={`inline-assist-bar ${manuscriptSelection.text.trim() ? 'active' : ''}`}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {manuscriptSelection.text.trim()
+                      ? `Selected ${manuscriptSelection.text.trim().split(/\s+/).length} word(s) — Ask Gemini:`
+                      : 'Highlight any sentence or paragraph below to trigger inline Gemini rewrite & editorial suggestions.'}
+                  </span>
+                  <div className="topbar-actions">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={busy || !manuscriptSelection.text.trim()}
+                      onClick={() => void handleInlineAssist('rewrite')}
+                    >
+                      Help Me Rewrite This Part
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy || !manuscriptSelection.text.trim()}
+                      onClick={() => void handleInlineAssist('continuity')}
+                    >
+                      Check Continuity
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy || !manuscriptSelection.text.trim()}
+                      onClick={() => void handleInlineAssist('flow')}
+                    >
+                      Tighten Flow &amp; Dialogue
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy || !manuscriptSelection.text.trim()}
+                      onClick={() => void handlePasteRewriteIntoSelection()}
+                    >
+                      Paste Rewrite Here
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  className="manuscript-textarea"
+                  value={manuscriptText}
+                  onChange={(e) => setManuscriptText(e.target.value)}
+                  onSelect={handleManuscriptSelect}
+                  onKeyUp={handleManuscriptSelect}
+                  onMouseUp={handleManuscriptSelect}
+                  placeholder="Write or load your .docx / .txt manuscript here. Highlight any passage and click 'Help Me Rewrite This Part' to get voice-preserving options in Gemini..."
+                />
               </div>
             </div>
           )}

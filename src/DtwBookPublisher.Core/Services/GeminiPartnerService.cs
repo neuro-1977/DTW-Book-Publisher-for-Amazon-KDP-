@@ -10,7 +10,7 @@ public sealed record GeminiLaunchResult(
 
 /// <summary>
 /// Opens https://gemini.google.com/ in the app's shared persistent browser session
-/// and prefills a prompt into Gemini's composer box so Auntie DTW / Captain can review and send.
+/// and prefills a prompt into Gemini's composer box so the author can review and send.
 /// </summary>
 public sealed class GeminiPartnerService
 {

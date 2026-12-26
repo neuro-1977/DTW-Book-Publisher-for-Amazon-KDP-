@@ -100,8 +100,8 @@ public sealed class KdpPublishGuardTests
                 Metadata = new BookMetadata
                 {
                     Title = "Harbour Lights",
-                    AuthorFirstName = "Auntie",
-                    AuthorLastName = "DTW"
+                    AuthorFirstName = "Eleanor",
+                    AuthorLastName = "Vance"
                 }
             });
 
@@ -136,8 +136,8 @@ public sealed class KdpPublishGuardTests
             Metadata = new BookMetadata
             {
                 Title = "The Lantern at Moor's Edge",
-                AuthorFirstName = "Auntie",
-                AuthorLastName = "DTW"
+                AuthorFirstName = "Eleanor",
+                AuthorLastName = "Vance"
             },
             Pricing = new BookPricing
             {
@@ -166,8 +166,8 @@ public sealed class KdpPublishGuardTests
                 "language": "English",
                 "title": "The Lantern at Moor's Edge (Test Draft)",
                 "subtitle": "A Coastal Village Mystery",
-                "authorFirstName": "Auntie",
-                "authorLastName": "DTW",
+                "authorFirstName": "Eleanor",
+                "authorLastName": "Vance",
                 "descriptionHtml": "<p>Test</p>",
                 "keywords": ["cozy mystery"],
                 "categories": ["Fiction > Mystery"],
@@ -205,15 +205,50 @@ public sealed class KdpPublishGuardTests
             Metadata = new BookMetadata
             {
                 Title = "The Lantern at Moor's Edge",
-                AuthorFirstName = "Auntie",
-                AuthorLastName = "DTW",
+                AuthorFirstName = "Eleanor",
+                AuthorLastName = "Vance",
                 DescriptionHtml = "A mystery by the sea."
             }
         };
 
         var rendered = GeminiPromptCatalog.Render("cover-concept-main", project, "A glowing brass lantern on wet cobblestones.");
         Assert.Contains("The Lantern at Moor's Edge", rendered, StringComparison.Ordinal);
-        Assert.Contains("Auntie DTW", rendered, StringComparison.Ordinal);
+        Assert.Contains("Eleanor Vance", rendered, StringComparison.Ordinal);
         Assert.Contains("glowing brass lantern", rendered, StringComparison.Ordinal);
+
+        var inlinePrompt = GeminiPromptCatalog.RenderInlineEditPrompt(
+            "rewrite",
+            "The fog crept over the harbour wall.",
+            project,
+            "Chapter 1 opening.");
+        Assert.Contains("Help me rewrite this highlighted passage", inlinePrompt, StringComparison.Ordinal);
+        Assert.Contains("The fog crept over the harbour wall.", inlinePrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ManuscriptService_RoundTripsDocxOutsideGitRepo()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-docx-test-" + Guid.NewGuid().ToString("N"));
+        var docxPath = Path.Combine(tempDir, "chapter1.docx");
+        try
+        {
+            const string original = "Chapter One\n\nThe lantern flickered in the salt wind.\nShe pulled her coat tighter.";
+            var saved = ManuscriptService.Save(docxPath, original);
+            Assert.True(saved.ExistsOnDisk);
+            Assert.Equal("docx", saved.Format);
+            Assert.True(saved.WordCount >= 12);
+
+            var loaded = ManuscriptService.Load(docxPath);
+            Assert.True(loaded.ExistsOnDisk);
+            Assert.Contains("The lantern flickered in the salt wind.", loaded.Content, StringComparison.Ordinal);
+            Assert.Contains("She pulled her coat tighter.", loaded.Content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 }

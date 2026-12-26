@@ -380,6 +380,44 @@ textarea {
   color: var(--ma-text-muted);
 }
 
+.editor-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ma-border);
+}
+
+.inline-assist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  margin: 12px 0;
+  background: var(--ma-surface-elevated);
+  border: 1px solid var(--ma-border);
+}
+
+.inline-assist-bar.active {
+  background: var(--ma-accent-surface);
+  border-color: var(--ma-accent-border);
+}
+
+.manuscript-textarea {
+  width: 100%;
+  min-height: 320px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--ma-surface-elevated);
+  color: var(--ma-text);
+  border: 1px solid var(--ma-border);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 16px;
+  line-height: 1.72;
+  resize: vertical;
+}
+
 .log-box {
   margin-top: 12px;
   padding: 14px;

@@ -187,7 +187,7 @@ Requirements:
         var subtitleLine = string.IsNullOrWhiteSpace(subtitle) ? string.Empty : $" — {subtitle}";
 
         var author = $"{project?.Metadata.AuthorFirstName} {project?.Metadata.AuthorLastName}".Trim();
-        if (string.IsNullOrWhiteSpace(author)) author = "Auntie DTW";
+        if (string.IsNullOrWhiteSpace(author)) author = "the author";
 
         var format = string.Equals(project?.Format, "paperback", StringComparison.OrdinalIgnoreCase)
             ? "Paperback"
@@ -214,5 +214,56 @@ Requirements:
             .Replace("{{KEYWORDS}}", keywords, StringComparison.Ordinal)
             .Replace("{{EXCERPT}}", sceneText, StringComparison.Ordinal)
             .Trim();
+    }
+
+    /// <summary>
+    /// Builds a focused inline editorial prompt for a highlighted passage inside the Manuscript Editor.
+    /// </summary>
+    public static string RenderInlineEditPrompt(
+        string mode,
+        string selectedText,
+        BookProject? project,
+        string? surroundingContext = null)
+    {
+        var title = string.IsNullOrWhiteSpace(project?.Metadata.Title)
+            ? "my manuscript"
+            : $"\"{project!.Metadata.Title.Trim()}\"";
+
+        var author = $"{project?.Metadata.AuthorFirstName} {project?.Metadata.AuthorLastName}".Trim();
+        var authorClause = string.IsNullOrWhiteSpace(author) ? string.Empty : $" by {author}";
+        var snippet = (selectedText ?? string.Empty).Trim();
+        var contextBlock = string.IsNullOrWhiteSpace(surroundingContext)
+            ? string.Empty
+            : $"\n\nSurrounding context (for continuity only — do not rewrite this part):\n{surroundingContext.Trim()}";
+
+        return (mode ?? "rewrite").Trim().ToLowerInvariant() switch
+        {
+            "continuity" =>
+$"""
+Please run a quick continuity and clarity check on this highlighted passage from {title}{authorClause}.
+Keep my personal voice intact. Flag any contradictions, unclear pronouns, or awkward transitions, and suggest brief fixes.
+
+Highlighted passage:
+{snippet}{contextBlock}
+""".Trim(),
+
+            "flow" =>
+$"""
+Please help tighten the pacing, rhythm, and dialogue flow of this highlighted passage from {title}{authorClause}.
+Preserve my voice and meaning — offer 2 concise polished options and explain briefly what improved.
+
+Highlighted passage:
+{snippet}{contextBlock}
+""".Trim(),
+
+            _ =>
+$"""
+Help me rewrite this highlighted passage from {title}{authorClause}.
+Keep my personal voice and intent intact — give me 3 distinct alternative phrasings (one subtle polish, one clearer/tighter, one slightly more vivid) so I can choose or adapt my favourite.
+
+Highlighted passage:
+{snippet}{contextBlock}
+""".Trim()
+        };
     }
 }
