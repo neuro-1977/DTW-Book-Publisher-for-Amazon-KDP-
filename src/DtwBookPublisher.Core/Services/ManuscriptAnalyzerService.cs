@@ -14,6 +14,19 @@ public sealed record DetectedSection(
     int EndOffset,
     int WordCount);
 
+public sealed record PricingSuggestion(
+    decimal SuggestedPriceGbp,
+    string RoyaltyPlan,
+    int EstimatedPages,
+    string Rationale);
+
+public sealed record AiDisclosureSuggestion(
+    bool RequiresKdpDisclosure,
+    string TextLevel,
+    string ImagesLevel,
+    string TranslationsLevel,
+    string Rationale);
+
 public sealed record ManuscriptAnalysisResult(
     int WordCount,
     int EstimatedReadingMinutes,
@@ -23,7 +36,9 @@ public sealed record ManuscriptAnalysisResult(
     IReadOnlyList<string> CandidateNames,
     IReadOnlyList<StoryBibleEntry> SuggestedContinuityEntries,
     bool ExplicitContentDetected = false,
-    string ExplicitContentReason = "No sexually explicit adult content detected.");
+    string ExplicitContentReason = "No sexually explicit adult content detected.",
+    PricingSuggestion? SuggestedPricing = null,
+    AiDisclosureSuggestion? SuggestedAiDisclosure = null);
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -58,6 +73,8 @@ public static partial class ManuscriptAnalyzerService
         var continuityEntries = BuildContinuityEntries(text, candidateNames);
         var blurbOptions = BuildBlurbOptions(text, project, candidateNames);
         var (explicitDetected, explicitReason) = DetectExplicitContent(text);
+        var pricingSuggestion = SuggestPricing(wordCount, project?.Format);
+        var aiSuggestion = SuggestAiDisclosure(project);
 
         return new ManuscriptAnalysisResult(
             WordCount: wordCount,
@@ -68,7 +85,61 @@ public static partial class ManuscriptAnalyzerService
             CandidateNames: candidateNames,
             SuggestedContinuityEntries: continuityEntries,
             ExplicitContentDetected: explicitDetected,
-            ExplicitContentReason: explicitReason);
+            ExplicitContentReason: explicitReason,
+            SuggestedPricing: pricingSuggestion,
+            SuggestedAiDisclosure: aiSuggestion);
+    }
+
+    public static PricingSuggestion SuggestPricing(int wordCount, string? format)
+    {
+        var estPages = Math.Max(24, (int)Math.Ceiling(wordCount / 275.0));
+        var isPaperback = !string.IsNullOrWhiteSpace(format) && format.Contains("paperback", StringComparison.OrdinalIgnoreCase);
+        if (isPaperback)
+        {
+            var price = estPages <= 150 ? 7.99m : estPages <= 280 ? 9.99m : estPages <= 420 ? 11.99m : 13.99m;
+            return new PricingSuggestion(
+                price,
+                "60",
+                estPages,
+                $"Suggested £{price:0.00} (60% paperback royalty) based on ~{estPages}-page (~{wordCount:N0} words) Amazon UK indie paperback comps.");
+        }
+
+        // Kindle eBook: target Amazon KDP's 70% royalty band (£1.99 - £9.99)
+        var ebookPrice = wordCount < 25000 ? 1.99m : wordCount < 65000 ? 2.99m : wordCount < 110000 ? 3.99m : 4.99m;
+        return new PricingSuggestion(
+            ebookPrice,
+            "70",
+            estPages,
+            $"Suggested £{ebookPrice:0.00} (70% eBook royalty) based on ~{wordCount:N0}-word (~{estPages} pages) Amazon UK indie eBook comps.");
+    }
+
+    public static AiDisclosureSuggestion SuggestAiDisclosure(BookProject? project)
+    {
+        var coverPath = project?.Assets?.CoverPath ?? string.Empty;
+        var coverLooksAi = !string.IsNullOrWhiteSpace(coverPath)
+            && (coverPath.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+                || coverPath.Contains("cover-gen", StringComparison.OrdinalIgnoreCase)
+                || coverPath.Contains("ai", StringComparison.OrdinalIgnoreCase));
+
+        var textLevel = string.IsNullOrWhiteSpace(project?.Metadata?.AiDisclosure?.Text)
+            ? "None"
+            : project!.Metadata.AiDisclosure.Text;
+        var imagesLevel = string.IsNullOrWhiteSpace(project?.Metadata?.AiDisclosure?.Images) || project!.Metadata.AiDisclosure.Images == "None"
+            ? (coverLooksAi ? "One or a few AI-generated images, with minimal or no editing" : "None")
+            : project.Metadata.AiDisclosure.Images;
+        var translationsLevel = string.IsNullOrWhiteSpace(project?.Metadata?.AiDisclosure?.Translations)
+            ? "None"
+            : project!.Metadata.AiDisclosure.Translations;
+
+        var requiresDisclosure = !textLevel.Equals("None", StringComparison.OrdinalIgnoreCase)
+            || !imagesLevel.Equals("None", StringComparison.OrdinalIgnoreCase)
+            || !translationsLevel.Equals("None", StringComparison.OrdinalIgnoreCase);
+
+        var rationale = requiresDisclosure
+            ? $"KDP AI disclosure auto-set to YES (Text: {textLevel}; Images: {imagesLevel}; Translations: {translationsLevel}). Human-written prose with AI-assisted editing does not require Text disclosure."
+            : "KDP AI disclosure auto-set to NO (human-written prose; AI-assisted editorial suggestions do not require KDP disclosure).";
+
+        return new AiDisclosureSuggestion(requiresDisclosure, textLevel, imagesLevel, translationsLevel, rationale);
     }
 
     public static (bool Detected, string Reason) DetectExplicitContent(string? content)

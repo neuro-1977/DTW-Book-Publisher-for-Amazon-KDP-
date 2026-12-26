@@ -541,17 +541,38 @@ async function processNextJob() {
                   );
                 }
 
-                // AI-Generated Content disclosure
-                const anyAi = (b.aiDisclosure?.text && b.aiDisclosure.text !== 'None')
-                  || (b.aiDisclosure?.images && b.aiDisclosure.images !== 'None')
-                  || (b.aiDisclosure?.translations && b.aiDisclosure.translations !== 'None');
+                // AI-Generated Content disclosure (top-level Yes/No + granular Text/Images/Translations sub-selects)
+                const aiText = b.aiDisclosure?.text || 'None';
+                const aiImages = b.aiDisclosure?.images || 'None';
+                const aiTranslations = b.aiDisclosure?.translations || 'None';
+                const anyAi = aiText !== 'None' || aiImages !== 'None' || aiTranslations !== 'None';
                 clickRadioOrCheckbox(
                   anyAi
-                    ? ['input[type="radio"][name*="ai" i][value="true" i]', 'input[type="radio"][id*="ai-yes" i]']
-                    : ['input[type="radio"][name*="ai" i][value="false" i]', 'input[type="radio"][id*="ai-no" i]'],
+                    ? ['input[type="radio"][name*="ai" i][value="true" i]', 'input[type="radio"][id*="ai-yes" i]', 'input[type="radio"][value="YES" i]']
+                    : ['input[type="radio"][name*="ai" i][value="false" i]', 'input[type="radio"][id*="ai-no" i]', 'input[type="radio"][value="NO" i]'],
                   [],
                   `AI-Generated Content (${anyAi ? 'Yes' : 'No'})`
                 );
+                if (anyAi) {
+                  const selectOptionByText = (selectSelectors, targetText, label) => {
+                    for (const sel of selectSelectors) {
+                      const selectEl = document.querySelector(sel);
+                      if (!selectEl || selectEl.tagName !== 'SELECT') continue;
+                      const opt = Array.from(selectEl.options).find((o) =>
+                        (o.textContent || '').toLowerCase().includes(targetText.toLowerCase().slice(0, 18))
+                      );
+                      if (opt) {
+                        selectEl.value = opt.value;
+                        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                        filled.push(`${label}: ${opt.textContent?.trim()}`);
+                        return;
+                      }
+                    }
+                  };
+                  selectOptionByText(['select[name*="text" i][name*="ai" i]', 'select[id*="ai-text" i]'], aiText, 'AI Text');
+                  selectOptionByText(['select[name*="image" i][name*="ai" i]', 'select[id*="ai-image" i]'], aiImages, 'AI Images');
+                  selectOptionByText(['select[name*="translat" i][name*="ai" i]', 'select[id*="ai-translat" i]'], aiTranslations, 'AI Translations');
+                }
               }
 
               // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH) ===

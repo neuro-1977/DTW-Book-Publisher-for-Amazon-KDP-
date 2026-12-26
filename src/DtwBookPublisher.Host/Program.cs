@@ -607,8 +607,10 @@ public static class Program
                 });
             }
 
-            // Zero-multi-click enrichment: auto-fill missing keywords, blurb, and explicit-content detection from manuscript before filling KDP
+            // Zero-multi-click enrichment: auto-fill missing keywords, blurb, explicit-content, Amazon-comp price, and AI provenance before filling KDP
             var explicitReason = "No sexually explicit adult content detected.";
+            var pricingRationale = string.Empty;
+            var aiRationale = string.Empty;
             if (!string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath))
             {
                 try
@@ -622,6 +624,26 @@ public static class Program
                     if (!project.Metadata.AdultContent && analysis.ExplicitContentDetected)
                         project.Metadata.AdultContent = true;
                     explicitReason = analysis.ExplicitContentReason;
+
+                    if (analysis.SuggestedPricing is not null)
+                    {
+                        project.Pricing ??= new BookPricing();
+                        if (project.Pricing.ListPriceGbp <= 0)
+                            project.Pricing.ListPriceGbp = analysis.SuggestedPricing.SuggestedPriceGbp;
+                        if (string.IsNullOrWhiteSpace(project.Pricing.RoyaltyPlan))
+                            project.Pricing.RoyaltyPlan = analysis.SuggestedPricing.RoyaltyPlan;
+                        pricingRationale = analysis.SuggestedPricing.Rationale;
+                    }
+
+                    if (analysis.SuggestedAiDisclosure is not null)
+                    {
+                        project.Metadata.AiDisclosure ??= new AiDisclosureSettings();
+                        project.Metadata.AiDisclosure.Text = analysis.SuggestedAiDisclosure.TextLevel;
+                        project.Metadata.AiDisclosure.Images = analysis.SuggestedAiDisclosure.ImagesLevel;
+                        project.Metadata.AiDisclosure.Translations = analysis.SuggestedAiDisclosure.TranslationsLevel;
+                        aiRationale = analysis.SuggestedAiDisclosure.Rationale;
+                    }
+
                     store.SaveProject(project);
                 }
                 catch { /* proceed with existing project metadata */ }
@@ -644,6 +666,8 @@ public static class Program
                 categories = project.Metadata.Categories,
                 adultContent = project.Metadata.AdultContent,
                 explicitReason,
+                pricingRationale,
+                aiRationale,
                 aiDisclosure = new
                 {
                     text = project.Metadata.AiDisclosure?.Text ?? "None",
