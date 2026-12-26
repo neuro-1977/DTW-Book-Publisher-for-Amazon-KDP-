@@ -551,6 +551,24 @@ async function processNextJob() {
                   });
                 }
 
+                // Auto-select Primary Marketplace (e.g. Amazon.co.uk or Amazon.com) so Categories & Pricing use the right currency
+                if (b.marketplace) {
+                  const mpSelect = document.querySelector('select[name*="marketplace" i], select[id*="marketplace" i]');
+                  if (mpSelect && mpSelect.tagName === 'SELECT') {
+                    const targetMp = String(b.marketplace).toLowerCase();
+                    const opt = Array.from(mpSelect.options).find((o) =>
+                      (o.textContent || '').toLowerCase().includes(targetMp) ||
+                      (o.value || '').toLowerCase().includes(targetMp)
+                    );
+                    if (opt && mpSelect.value !== opt.value) {
+                      mpSelect.value = opt.value;
+                      mpSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                      mpSelect.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                      filled.push(`Primary Marketplace (${opt.textContent?.trim()})`);
+                    }
+                  }
+                }
+
                 // Auto-tick Release Option: "I am ready to release my book now"
                 clickRadioOrCheckbox(
                   ['#data-release-option-immediate', 'input[name="data[release_option]"][value="immediate"]', 'input[id*="release-option-immediate" i]'],
@@ -748,31 +766,102 @@ async function processNextJob() {
               }
 
               // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH — ALWAYS SAVE AS DRAFT) ===
-              const isPricing = /\/pricing/i.test(url) || Boolean(document.querySelector('input[name*="price" i], #save-and-publish-announce'));
+              const isPricing = /\/pricing/i.test(url) || Boolean(document.querySelector('input[name*="price" i], #save-and-publish-announce')) || /pricing,\s*royalty,\s*and\s*distribution/i.test(document.body?.innerText || '');
               if (isPricing) {
+                // 1) KDP Select Enrollment checkbox
+                const kdpSelectCb = Array.from(document.querySelectorAll('input[type="checkbox"]')).find((cb) =>
+                  /enroll my book in kdp select/i.test(cb.closest('label, div, section')?.textContent || '')
+                );
+                if (kdpSelectCb && !kdpSelectCb.disabled) {
+                  const wantSelect = Boolean(b.enrollKdpSelect);
+                  if (kdpSelectCb.checked !== wantSelect) {
+                    kdpSelectCb.click();
+                    kdpSelectCb.checked = wantSelect;
+                    kdpSelectCb.dispatchEvent(new Event('change', { bubbles: true }));
+                  }
+                  filled.push(`KDP Select (${wantSelect ? 'Enrolled' : 'Not Enrolled'})`);
+                }
+
+                // 2) Territories: All territories (worldwide rights)
                 clickRadioOrCheckbox(
                   ['input[type="radio"][name*="territor" i][value*="WORLD" i]', 'input[id*="worldwide" i]'],
                   [/all territories/i],
                   'Territories (Worldwide)'
                 );
+
+                // 3) Royalty plan (70% vs 35%)
+                const want35 = String(b.royaltyPlan || '70').includes('35');
                 clickRadioOrCheckbox(
-                  b.royaltyPlan === '35'
+                  want35
                     ? ['input[type="radio"][name*="royalty" i][value*="35"]', 'input[id*="royalty-35" i]']
                     : ['input[type="radio"][name*="royalty" i][value*="70"]', 'input[id*="royalty-70" i]'],
-                  [],
-                  `Royalty (${b.royaltyPlan === '35' ? '35%' : '70%'})`
+                  want35 ? [/^35%$/i] : [/^70%$/i],
+                  `Royalty (${want35 ? '35%' : '70%'})`
                 );
+                await new Promise((r) => setTimeout(r, 350));
+
+                // 4) Fill primary marketplace price + auto-populate ALL 12 international marketplaces
                 if (b.listPriceGbp) {
-                  setInput(
-                    ['input[name*="list_price" i]', 'input[id*="price-input" i]', 'input[aria-label*="List price" i]'],
-                    String(b.listPriceGbp),
-                    `List Price (${b.listPriceGbp})`,
-                    [/list\s+price/i]
+                  const primaryMpSelect = document.querySelector('select[name*="marketplace" i], select[id*="marketplace" i]');
+                  const primaryMpText = (primaryMpSelect?.options?.[primaryMpSelect.selectedIndex]?.textContent || '').toLowerCase();
+                  const isUsPrimary = primaryMpText.includes('amazon.com') && !primaryMpText.includes('.co.uk');
+                  const basePrice = isUsPrimary
+                    ? (Math.max(2.99, Math.round(Number(b.listPriceGbp) * 1.28) - 0.01)).toFixed(2)
+                    : Number(b.listPriceGbp).toFixed(2);
+
+                  // Find the primary row (the row containing "Base all marketplaces on this price" or Amazon.co.uk / Amazon.com)
+                  const rows = Array.from(document.querySelectorAll('tr, div[class*="marketplace" i]'));
+                  let targetPriceInput = null;
+                  const primaryRow = rows.find((r) => /base all marketplaces on this price/i.test(r.textContent || ''));
+                  if (primaryRow) {
+                    targetPriceInput = primaryRow.querySelector('input[type="text"], input[type="number"], input:not([type])');
+                  }
+                  if (!targetPriceInput) {
+                    const ukRow = rows.find((r) => /amazon\.co\.uk/i.test(r.textContent || '') && r.querySelector('input'));
+                    if (ukRow) targetPriceInput = ukRow.querySelector('input[type="text"], input[type="number"], input:not([type])');
+                  }
+
+                  if (targetPriceInput) {
+                    targetPriceInput.focus();
+                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                    if (setter) setter.call(targetPriceInput, basePrice);
+                    else targetPriceInput.value = basePrice;
+                    targetPriceInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    targetPriceInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    targetPriceInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                    filled.push(`Primary Price (${isUsPrimary ? '$' : '£'}${basePrice})`);
+                  } else {
+                    setInput(
+                      ['input[name*="list_price" i]', 'input[id*="price-input" i]', 'input[aria-label*="List price" i]'],
+                      basePrice,
+                      `List Price (${basePrice})`,
+                      [/list\s+price/i]
+                    );
+                  }
+
+                  // Click "Base all marketplaces on this price" if present to auto-fill all 12 global stores
+                  await new Promise((r) => setTimeout(r, 300));
+                  const baseAllLink = Array.from(document.querySelectorAll('a, button, span[role="button"]')).find((el) =>
+                    /base all marketplaces on this price/i.test(el.textContent || '')
                   );
+                  if (baseAllLink) {
+                    baseAllLink.click();
+                    filled.push('Auto-Calculated All 12 Marketplaces');
+                    await new Promise((r) => setTimeout(r, 400));
+                  }
                 }
+
+                // 5) HARD STOP GUARD: ALWAYS click "Save as Draft" — NEVER click "Publish Your Kindle eBook"
                 const savedPricingDraft = clickSafeButton(/^save as draft$/i);
+                if (savedPricingDraft) {
+                  await new Promise((r) => setTimeout(r, 1200));
+                }
+                const saveOk = /save successful/i.test(document.body?.innerText || '');
+                const acctIncomplete = /account information incomplete/i.test(document.body?.innerText || '');
+                if (saveOk) filled.push('Save Successful!');
+                if (acctIncomplete) notes.push('KDP Note: Account Information Incomplete (finish 2SV/tax in KDP Account before final publish).');
                 notes.push(savedPricingDraft
-                  ? `HARD-STOP GUARD ACTIVE: Saved via "${savedPricingDraft}" — Final Publish button was NEVER clicked.`
+                  ? `HARD-STOP GUARD ACTIVE: Saved via "${savedPricingDraft}"${saveOk ? ' (Save Successful!)' : ''} — Final Publish button was NEVER clicked.`
                   : 'HARD-STOP GUARD ACTIVE: Final Publish button was NOT clicked. Review everything and click Save as Draft or Publish when ready.');
               }
 
