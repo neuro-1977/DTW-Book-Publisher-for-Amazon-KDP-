@@ -21,7 +21,9 @@ public sealed record ManuscriptAnalysisResult(
     IReadOnlyList<BlurbOption> BlurbOptions,
     IReadOnlyList<string> SuggestedKeywords,
     IReadOnlyList<string> CandidateNames,
-    IReadOnlyList<StoryBibleEntry> SuggestedContinuityEntries);
+    IReadOnlyList<StoryBibleEntry> SuggestedContinuityEntries,
+    bool ExplicitContentDetected = false,
+    string ExplicitContentReason = "No sexually explicit adult content detected.");
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -55,6 +57,7 @@ public static partial class ManuscriptAnalyzerService
         var candidateNames = ExtractCandidateProperNouns(text);
         var continuityEntries = BuildContinuityEntries(text, candidateNames);
         var blurbOptions = BuildBlurbOptions(text, project, candidateNames);
+        var (explicitDetected, explicitReason) = DetectExplicitContent(text);
 
         return new ManuscriptAnalysisResult(
             WordCount: wordCount,
@@ -63,7 +66,19 @@ public static partial class ManuscriptAnalyzerService
             BlurbOptions: blurbOptions,
             SuggestedKeywords: keywords,
             CandidateNames: candidateNames,
-            SuggestedContinuityEntries: continuityEntries);
+            SuggestedContinuityEntries: continuityEntries,
+            ExplicitContentDetected: explicitDetected,
+            ExplicitContentReason: explicitReason);
+    }
+
+    public static (bool Detected, string Reason) DetectExplicitContent(string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+            return (false, "No sexually explicit adult content detected.");
+        var matches = ExplicitContentRegex().Matches(content);
+        if (matches.Count >= 3)
+            return (true, $"Detected {matches.Count} explicit adult-content markers — please confirm KDP's Adult Content setting.");
+        return (false, "No sexually explicit adult content detected (KDP Adult Content auto-set to No).");
     }
 
     private static List<DetectedSection> DetectSections(string text)
@@ -241,4 +256,7 @@ public static partial class ManuscriptAnalyzerService
 
     [GeneratedRegex(@"(?<=[\s,;:\(\)])[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?")]
     private static partial Regex ProperNounRegex();
+
+    [GeneratedRegex(@"\b(?:erotica|explicit\s+sex|pornograph|orgasm|genital|nsfw|bdsm|hentai)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitContentRegex();
 }

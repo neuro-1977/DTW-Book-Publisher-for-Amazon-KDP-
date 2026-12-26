@@ -326,64 +326,284 @@ async function processNextJob() {
             await waitForTabComplete(tab.id, 12000);
           }
 
-          // Step 2: Fill KDP Details form fields safely (HARD STOP: never clicks Publish).
+          // Pre-fetch manuscript & cover bytes if we are on Tab 2 (Content) so DataTransfer can upload them with 0 file pickers
+          let manuscriptPayload = null;
+          let coverPayload = null;
+          if (book.projectId && book.hasManuscript) {
+            manuscriptPayload = await getJson(`/api/projects/${encodeURIComponent(book.projectId)}/manuscript-bytes`).catch(() => null);
+          }
+          if (book.projectId && book.hasCover) {
+            coverPayload = await getJson(`/api/projects/${encodeURIComponent(book.projectId)}/cover-bytes`).catch(() => null);
+          }
+
+          // Step 2: Smart Stage-Aware 3-Tab KDP Autopilot (Details + Content + Pricing; HARD STOP before Publish).
           const [{ result: fillRes }] = await chrome.scripting.executeScript({
             target: { tabId: tab.id },
-            args: [book],
-            func: (b) => {
+            args: [book, manuscriptPayload, coverPayload],
+            func: (b, msFile, covFile) => {
               const filled = [];
-              const setInput = (selectors, value, label) => {
-                if (!value) return;
+              const notes = [];
+              const url = window.location.href.split('?')[0];
+
+              const findField = (selectors, labelPatterns) => {
                 for (const sel of selectors) {
                   const el = document.querySelector(sel);
-                  if (!el) continue;
-                  el.focus();
-                  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-                    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                    if (setter) setter.call(el, value);
-                    else el.value = value;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                  } else if (el.isContentEditable) {
-                    el.innerHTML = value;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                  }
-                  filled.push(label);
-                  return;
+                  if (el) return el;
                 }
+                if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
+                  const labels = Array.from(document.querySelectorAll('label'));
+                  for (const pat of labelPatterns) {
+                    const lbl = labels.find((l) => pat.test((l.textContent || '').trim()));
+                    if (lbl) {
+                      const forId = lbl.getAttribute('for');
+                      if (forId) {
+                        const target = document.getElementById(forId);
+                        if (target) return target;
+                      }
+                      const nested = lbl.querySelector('input, textarea, select, [contenteditable="true"]');
+                      if (nested) return nested;
+                    }
+                  }
+                }
+                return null;
               };
 
-              setInput(['#data-title', '#data-print-book-title', 'input[name="data[title]"]', 'input[name*="book_title" i]'], b.title, 'Title');
-              setInput(['#data-subtitle', '#data-print-book-subtitle', 'input[name="data[subtitle]"]'], b.subtitle, 'Subtitle');
-              setInput(['#data-primary-author-first-name', '#data-print-book-primary-author-first-name', 'input[name*="first_name" i]'], b.authorFirstName, 'Author First Name');
-              setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="last_name" i]'], b.authorLastName, 'Author Last Name');
-              setInput(['#data-description', '#data-print-book-description', 'textarea[name*="description" i]', '.cke_editable[contenteditable="true"]'], b.descriptionHtml, 'Description');
+              const setInput = (selectors, value, label, labelPatterns) => {
+                if (value === undefined || value === null || value === '') return false;
+                const el = findField(selectors, labelPatterns);
+                if (!el) return false;
+                el.focus();
+                if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                  if (setter) setter.call(el, String(value));
+                  else el.value = String(value);
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  el.dispatchEvent(new Event('blur', { bubbles: true }));
+                } else if (el.isContentEditable) {
+                  el.innerHTML = String(value);
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                filled.push(label);
+                return true;
+              };
 
-              if (Array.isArray(b.keywords)) {
-                b.keywords.slice(0, 7).forEach((kw, idx) => {
-                  setInput(
-                    [`#data-keywords-${idx}`, `#data-print-book-keywords-${idx}`, `input[name="data[keywords][${idx}]"]`],
-                    kw,
-                    `Keyword ${idx + 1}`
+              const clickRadioOrCheckbox = (selectors, labelPatterns, label) => {
+                const el = findField(selectors, labelPatterns);
+                if (!el) return false;
+                if (el.type === 'radio' || el.type === 'checkbox') {
+                  if (!el.checked) {
+                    el.click();
+                    el.checked = true;
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                  }
+                } else {
+                  el.click();
+                }
+                filled.push(label);
+                return true;
+              };
+
+              const attachFileViaDataTransfer = (selectors, payload, label) => {
+                if (!payload || !payload.ok || !payload.base64) return false;
+                for (const sel of selectors) {
+                  const input = document.querySelector(sel);
+                  if (!input || input.type !== 'file') continue;
+                  const bin = atob(payload.base64);
+                  const bytes = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  const file = new File([bytes], payload.fileName || 'upload.bin', { type: payload.mimeType || 'application/octet-stream' });
+                  const dt = new DataTransfer();
+                  dt.items.add(file);
+                  input.files = dt.files;
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  input.dispatchEvent(new Event('change', { bubbles: true }));
+                  filled.push(`${label} (${payload.fileName})`);
+                  return true;
+                }
+                return false;
+              };
+
+              // === TAB 1: DETAILS ===
+              const isDetails = /\/details/i.test(url) || Boolean(document.querySelector('#data-title, #data-print-book-title'));
+              if (isDetails) {
+                setInput(['#data-title', '#data-print-book-title', 'input[name="data[title]"]', 'input[name*="book_title" i]'], b.title, 'Title', [/^book\s+title/i]);
+                setInput(['#data-subtitle', '#data-print-book-subtitle', 'input[name="data[subtitle]"]'], b.subtitle, 'Subtitle', [/^subtitle/i]);
+                setInput(['#data-primary-author-first-name', '#data-print-book-primary-author-first-name', 'input[name*="first_name" i]'], b.authorFirstName, 'Author First Name', [/first\s+name/i]);
+                setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="last_name" i]'], b.authorLastName, 'Author Last Name', [/last\s+name/i]);
+
+                if (b.descriptionHtml) {
+                  const before = filled.length;
+                  setInput(['#data-description', '#data-print-book-description', 'textarea[name*="description" i]', '.cke_editable[contenteditable="true"]'], b.descriptionHtml, 'Description', [/^description/i]);
+                  if (filled.length === before) {
+                    for (const frame of Array.from(document.querySelectorAll('iframe'))) {
+                      try {
+                        const doc = frame.contentDocument;
+                        const body = doc && (doc.querySelector('.cke_editable, [contenteditable="true"]') || doc.body);
+                        if (body && (body.isContentEditable || doc.designMode === 'on')) {
+                          body.focus();
+                          body.innerHTML = b.descriptionHtml;
+                          body.dispatchEvent(new Event('input', { bubbles: true }));
+                          filled.push('Description (iframe)');
+                          break;
+                        }
+                      } catch {}
+                    }
+                  }
+                }
+
+                // Auto-tick Publishing Rights: "I own the copyright and I hold necessary publishing rights"
+                clickRadioOrCheckbox(
+                  ['#non-public-domain', 'input[name="data[is_public_domain]"][value="false"]', 'input[id*="non-public-domain" i]'],
+                  [/i own the copyright/i],
+                  'Publishing Rights (Own Copyright)'
+                );
+
+                // Auto-tick Primary Audience: Sexually Explicit Images or Title (auto-detected from manuscript!)
+                const adultSelectors = b.adultContent
+                  ? ['#data-is-adult-content-yes', 'input[name="data[is_adult_content]"][value="true"]', 'input[id*="adult"][value="true"]']
+                  : ['#data-is-adult-content-no', 'input[name="data[is_adult_content]"][value="false"]', 'input[id*="adult"][value="false"]'];
+                if (!clickRadioOrCheckbox(adultSelectors, [], `Adult/Explicit Content (${b.adultContent ? 'Yes' : 'No'})`)) {
+                  // Fallback: locate the Sexually Explicit section and click its Yes/No radio
+                  const section = Array.from(document.querySelectorAll('section, div, fieldset')).find((el) =>
+                    /sexually\s+explicit/i.test(el.textContent || '') && el.querySelectorAll('input[type="radio"]').length >= 2
                   );
-                });
+                  if (section) {
+                    const radios = Array.from(section.querySelectorAll('input[type="radio"]'));
+                    const target = radios.find((r) => (b.adultContent ? /true|yes/i : /false|no/i).test(r.value || r.id || '')) || radios[b.adultContent ? 0 : 1];
+                    if (target) {
+                      target.click();
+                      target.checked = true;
+                      target.dispatchEvent(new Event('change', { bubbles: true }));
+                      filled.push(`Adult/Explicit Content (${b.adultContent ? 'Yes' : 'No'})`);
+                    }
+                  }
+                }
+
+                // Auto-fill all 7 KDP Keyword boxes
+                if (Array.isArray(b.keywords)) {
+                  b.keywords.slice(0, 7).forEach((kw, idx) => {
+                    setInput(
+                      [`#data-keywords-${idx}`, `#data-print-book-keywords-${idx}`, `input[name="data[keywords][${idx}]"]`, `input[name*="keyword"][name*="${idx}"]`],
+                      kw,
+                      `Keyword ${idx + 1}`,
+                      []
+                    );
+                  });
+                }
+
+                // Auto-tick Release Option: "I am ready to release my book now"
+                clickRadioOrCheckbox(
+                  ['#data-release-option-immediate', 'input[name="data[release_option]"][value="immediate"]', 'input[id*="release-option-immediate" i]'],
+                  [/ready to release my book now/i],
+                  'Release Option (Now)'
+                );
+
+                // Check if Categories are still unselected so we tell the user plainly
+                const chooseCatBtn = Array.from(document.querySelectorAll('button, a')).find((el) => /choose categories/i.test(el.textContent || ''));
+                if (chooseCatBtn) {
+                  notes.push('Pick 1-3 Categories in KDP, then click Save and Continue (and click Send to KDP again on Tab 2 to auto-upload manuscript + cover + AI disclosure).');
+                }
               }
+
+              // === TAB 2: CONTENT ===
+              const isContent = /\/content/i.test(url) || Boolean(document.querySelector('#data-assets-interior-file-upload-AjaxInput, #data-assets-cover-choice-upload'));
+              if (isContent) {
+                // DRM toggle
+                clickRadioOrCheckbox(
+                  b.enableDrm
+                    ? ['#data-drm-yes', 'input[name*="drm" i][value="true"]']
+                    : ['#data-drm-no', 'input[name*="drm" i][value="false"]'],
+                  [],
+                  `DRM (${b.enableDrm ? 'Yes' : 'No'})`
+                );
+
+                // Manuscript file upload via DataTransfer (0 file-picker clicks!)
+                attachFileViaDataTransfer(
+                  ['#data-assets-interior-file-upload-AjaxInput', '#data-print-book-publisher-interior-file-upload-AjaxInput', 'input[type="file"][id*="interior" i]', 'input[type="file"][accept*="doc"]'],
+                  msFile,
+                  'Manuscript Upload'
+                );
+
+                // Cover choice -> Upload cover -> attach cover file
+                if (covFile && covFile.ok) {
+                  clickRadioOrCheckbox(
+                    ['#data-assets-cover-choice-upload', 'input[type="radio"][value*="UPLOAD" i]'],
+                    [/upload a cover you already have/i],
+                    'Cover Choice (Upload)'
+                  );
+                  attachFileViaDataTransfer(
+                    ['#data-assets-cover-file-upload-AjaxInput', '#data-print-book-publisher-cover-file-upload-AjaxInput', 'input[type="file"][id*="cover" i]', 'input[type="file"][accept*="image"]'],
+                    covFile,
+                    'Cover Upload'
+                  );
+                }
+
+                // AI-Generated Content disclosure
+                const anyAi = (b.aiDisclosure?.text && b.aiDisclosure.text !== 'None')
+                  || (b.aiDisclosure?.images && b.aiDisclosure.images !== 'None')
+                  || (b.aiDisclosure?.translations && b.aiDisclosure.translations !== 'None');
+                clickRadioOrCheckbox(
+                  anyAi
+                    ? ['input[type="radio"][name*="ai" i][value="true" i]', 'input[type="radio"][id*="ai-yes" i]']
+                    : ['input[type="radio"][name*="ai" i][value="false" i]', 'input[type="radio"][id*="ai-no" i]'],
+                  [],
+                  `AI-Generated Content (${anyAi ? 'Yes' : 'No'})`
+                );
+              }
+
+              // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH) ===
+              const isPricing = /\/pricing/i.test(url) || Boolean(document.querySelector('input[name*="price" i], #save-and-publish-announce'));
+              if (isPricing) {
+                clickRadioOrCheckbox(
+                  ['input[type="radio"][name*="territor" i][value*="WORLD" i]', 'input[id*="worldwide" i]'],
+                  [/all territories/i],
+                  'Territories (Worldwide)'
+                );
+                clickRadioOrCheckbox(
+                  b.royaltyPlan === '35'
+                    ? ['input[type="radio"][name*="royalty" i][value*="35"]', 'input[id*="royalty-35" i]']
+                    : ['input[type="radio"][name*="royalty" i][value*="70"]', 'input[id*="royalty-70" i]'],
+                  [],
+                  `Royalty (${b.royaltyPlan === '35' ? '35%' : '70%'})`
+                );
+                if (b.listPriceGbp) {
+                  setInput(
+                    ['input[name*="list_price" i]', 'input[id*="price-input" i]', 'input[aria-label*="List price" i]'],
+                    String(b.listPriceGbp),
+                    `List Price (${b.listPriceGbp})`,
+                    [/list\s+price/i]
+                  );
+                }
+                notes.push('HARD-STOP GUARD ACTIVE: Final Publish button was NOT clicked. Review everything and click Publish when ready.');
+              }
+
+              const domSample = filled.length === 0
+                ? Array.from(document.querySelectorAll('input, textarea, select, iframe'))
+                    .slice(0, 30)
+                    .map((el) => `${el.tagName.toLowerCase()}#${el.id || ''}[name=${el.getAttribute('name') || ''}][type=${el.getAttribute('type') || ''}]`)
+                    .join(', ')
+                : '';
 
               return {
                 ok: true,
                 filled,
-                url: window.location.href.split('?')[0],
+                notes,
+                url,
+                domSample,
               };
             },
           });
 
           const filledList = (fillRes && Array.isArray(fillRes.filled)) ? fillRes.filled : [];
+          const noteStr = (fillRes && Array.isArray(fillRes.notes) && fillRes.notes.length > 0) ? ` ${fillRes.notes.join(' ')}` : '';
           result = {
             ok: true,
             reply: filledList.length > 0
-              ? `Filled ${filledList.length} KDP field(s) in your existing Chrome tab (${filledList.join(', ')}). Hard-Stop Guard active — review and click Save as Draft when ready.`
-              : `Opened Amazon KDP in your existing Chrome tab (${navStep.clickedCreate || 'Bookshelf'} → ${navStep.clickedFormat || 'select format'}). Click Create eBook/Paperback if prompted, then click Send to Amazon KDP again to auto-fill all boxes.`,
+              ? `Filled ${filledList.length} KDP control(s) in your existing Chrome tab (${filledList.join(', ')}).${noteStr}`
+              : `No KDP boxes matched on ${fillRes?.url || 'current tab'}. Live DOM controls seen: ${fillRes?.domSample || 'none'}`,
           };
         }
       } else if (job.action === 'kdp-inspect-dom') {
@@ -426,13 +646,32 @@ async function processNextJob() {
   }
 }
 
+// Keep MV3 service worker awake reliably via chrome.alarms + active poll
+function ensureAlarm() {
+  try {
+    chrome.alarms.create('dtw-bridge-keepalive', { periodInMinutes: 0.5 });
+  } catch { /* ignore */ }
+}
+
+chrome.alarms.onAlarm.addListener(() => {
+  void sendHeartbeat();
+  void processNextJob();
+});
+
 setInterval(() => {
   void sendHeartbeat();
   void processNextJob();
 }, 1800);
 
 chrome.runtime.onInstalled.addListener(() => {
+  ensureAlarm();
   void sendHeartbeat();
 });
 
+chrome.runtime.onStartup.addListener(() => {
+  ensureAlarm();
+  void sendHeartbeat();
+});
+
+ensureAlarm();
 void sendHeartbeat();

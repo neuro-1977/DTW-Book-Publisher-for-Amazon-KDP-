@@ -541,7 +541,55 @@ public static class Program
                 : Results.BadRequest(new { ok = false, error = res.Error });
         });
 
-        app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, CancellationToken ct) =>
+        app.MapGet("/api/projects/{id}/manuscript-bytes", (string id, ProjectStore store) =>
+        {
+            var proj = store.GetProject(id);
+            if (proj is null || string.IsNullOrWhiteSpace(proj.Assets.ManuscriptPath) || !File.Exists(proj.Assets.ManuscriptPath))
+                return Results.NotFound(new { ok = false, error = "Manuscript file not found on disk." });
+
+            var full = Path.GetFullPath(proj.Assets.ManuscriptPath);
+            var ext = Path.GetExtension(full).ToLowerInvariant();
+            var uploadPath = full;
+            if (ext != ".docx" && ext != ".epub" && ext != ".pdf")
+            {
+                var doc = ManuscriptService.Load(full);
+                var docxPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{proj.ProjectId}.docx");
+                ManuscriptService.Save(docxPath, doc.Content);
+                uploadPath = docxPath;
+                ext = ".docx";
+            }
+
+            var bytes = File.ReadAllBytes(uploadPath);
+            var mime = ext switch
+            {
+                ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".epub" => "application/epub+zip",
+                ".pdf" => "application/pdf",
+                _ => "application/octet-stream"
+            };
+            return Results.Ok(new { ok = true, fileName = Path.GetFileName(uploadPath), mimeType = mime, base64 = Convert.ToBase64String(bytes) });
+        });
+
+        app.MapGet("/api/projects/{id}/cover-bytes", (string id, ProjectStore store) =>
+        {
+            var proj = store.GetProject(id);
+            if (proj is null || string.IsNullOrWhiteSpace(proj.Assets.CoverPath) || !File.Exists(proj.Assets.CoverPath))
+                return Results.NotFound(new { ok = false, error = "Cover image not found on disk." });
+
+            var full = Path.GetFullPath(proj.Assets.CoverPath);
+            var ext = Path.GetExtension(full).ToLowerInvariant();
+            var bytes = File.ReadAllBytes(full);
+            var mime = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".png" => "image/png",
+                ".tif" or ".tiff" => "image/tiff",
+                _ => "application/octet-stream"
+            };
+            return Results.Ok(new { ok = true, fileName = Path.GetFileName(full), mimeType = mime, base64 = Convert.ToBase64String(bytes) });
+        });
+
+        app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, ProjectStore store, CancellationToken ct) =>
         {
             // Always enforce StopBeforePublish = true on the local draft-run endpoint.
             project.Automation ??= new AutomationGuardOptions();
@@ -559,18 +607,59 @@ public static class Program
                 });
             }
 
+            // Zero-multi-click enrichment: auto-fill missing keywords, blurb, and explicit-content detection from manuscript before filling KDP
+            var explicitReason = "No sexually explicit adult content detected.";
+            if (!string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath))
+            {
+                try
+                {
+                    var doc = ManuscriptService.Load(project.Assets.ManuscriptPath);
+                    var analysis = ManuscriptAnalyzerService.Analyze(doc.Content, project);
+                    if (project.Metadata.Keywords.Count == 0 && analysis.SuggestedKeywords.Count > 0)
+                        project.Metadata.Keywords = analysis.SuggestedKeywords.Take(7).ToList();
+                    if (string.IsNullOrWhiteSpace(project.Metadata.DescriptionHtml) && analysis.BlurbOptions.Count > 0)
+                        project.Metadata.DescriptionHtml = analysis.BlurbOptions[0].BlurbHtml;
+                    if (!project.Metadata.AdultContent && analysis.ExplicitContentDetected)
+                        project.Metadata.AdultContent = true;
+                    explicitReason = analysis.ExplicitContentReason;
+                    store.SaveProject(project);
+                }
+                catch { /* proceed with existing project metadata */ }
+            }
+
+            var hasManuscript = !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath);
+            var hasCover = !string.IsNullOrWhiteSpace(project.Assets.CoverPath) && File.Exists(project.Assets.CoverPath);
+
             var payload = System.Text.Json.JsonSerializer.Serialize(new
             {
+                projectId = project.ProjectId,
                 format = project.Format,
+                language = project.Metadata.Language,
                 title = project.Metadata.Title,
                 subtitle = project.Metadata.Subtitle,
                 authorFirstName = project.Metadata.AuthorFirstName,
                 authorLastName = project.Metadata.AuthorLastName,
                 descriptionHtml = project.Metadata.DescriptionHtml,
-                keywords = project.Metadata.Keywords
+                keywords = project.Metadata.Keywords,
+                categories = project.Metadata.Categories,
+                adultContent = project.Metadata.AdultContent,
+                explicitReason,
+                aiDisclosure = new
+                {
+                    text = project.Metadata.AiDisclosure?.Text ?? "None",
+                    images = project.Metadata.AiDisclosure?.Images ?? "None",
+                    translations = project.Metadata.AiDisclosure?.Translations ?? "None"
+                },
+                enableDrm = project.Assets.EnableDrm,
+                marketplace = project.Pricing?.Marketplace ?? "amazon.co.uk",
+                royaltyPlan = project.Pricing?.RoyaltyPlan ?? "70",
+                listPriceGbp = project.Pricing?.ListPriceGbp ?? 2.99m,
+                enrollKdpSelect = project.Pricing?.EnrollKdpSelect ?? false,
+                hasManuscript,
+                hasCover
             });
 
-            var res = await bridge.ExecuteJobAsync("kdp-draft-run", prompt: payload, timeout: TimeSpan.FromSeconds(45), cancellationToken: ct).ConfigureAwait(false);
+            var res = await bridge.ExecuteJobAsync("kdp-draft-run", prompt: payload, timeout: TimeSpan.FromSeconds(75), cancellationToken: ct).ConfigureAwait(false);
             if (!res.Ok)
             {
                 return Results.BadRequest(new
