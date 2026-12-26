@@ -16,6 +16,9 @@ interface BookMetadata {
   keywords: string[];
   categories: string[];
   adultContent: boolean;
+  publishingRightsConfirmed: boolean;
+  adultContentReviewed: boolean;
+  aiDisclosureConfirmed: boolean;
   aiDisclosure: AiDisclosureSettings;
 }
 
@@ -250,6 +253,9 @@ function createBlankProject(sample = false): BookProject {
       keywords: sample ? ['cozy mystery', 'british coast', 'village secrets'] : [],
       categories: sample ? ['Fiction > Mystery & Detective > Cozy'] : [],
       adultContent: false,
+      publishingRightsConfirmed: false,
+      adultContentReviewed: false,
+      aiDisclosureConfirmed: false,
       aiDisclosure: {
         text: 'None',
         images: 'None',
@@ -570,6 +576,10 @@ export default function App() {
   function openProject(project: BookProject) {
     setSelectedId(project.projectId);
     const cloned = structuredClone(project);
+    // An old saved declaration never becomes fresh author consent for a new KDP run.
+    cloned.metadata.publishingRightsConfirmed = false;
+    cloned.metadata.adultContentReviewed = false;
+    cloned.metadata.aiDisclosureConfirmed = false;
     cloned.storyBible = cloned.storyBible ?? [];
     setDraft(cloned);
     setKeywordsText((project.metadata.keywords ?? []).join(', '));
@@ -1407,6 +1417,11 @@ export default function App() {
   }
 
   async function handleRunPipeline(mode: 'simulate' | 'live') {
+    if (mode === 'live' && draft && (!draft.metadata.publishingRightsConfirmed
+        || !draft.metadata.adultContentReviewed || !draft.metadata.aiDisclosureConfirmed)) {
+      setNotice({ isError: true, text: 'Confirm publishing rights, adult-content classification and AI disclosure in Details before sending to KDP. No draft was submitted.' });
+      return;
+    }
     const saved = await handleSaveDraft();
     if (!saved) return;
 
@@ -1437,7 +1452,10 @@ export default function App() {
       if (Array.isArray(data.logs)) {
         setLogs(data.logs);
       }
-      setNotice({ text: data.summary || 'Pipeline completed safely at Save as Draft.' });
+      setNotice({
+        text: data.summary || data.message || 'KDP form action completed; saved draft not verified.',
+        isError: data.succeeded !== true,
+      });
     } catch {
       setNotice({ text: 'Could not reach local KDP automation service.', isError: true });
     } finally {
@@ -2484,6 +2502,33 @@ export default function App() {
                             }
                           />
                           Contains sexually explicit or adult-only content
+                        </label>
+                      </div>
+                      <div className="field full">
+                        <label className="checkbox-row">
+                          <input type="checkbox"
+                            checked={draft.metadata.publishingRightsConfirmed ?? false}
+                            onChange={(e) => setDraft({ ...draft, metadata: { ...draft.metadata, publishingRightsConfirmed: e.target.checked } })}
+                          />
+                          I personally confirm I hold the publishing rights for this book.
+                        </label>
+                      </div>
+                      <div className="field full">
+                        <label className="checkbox-row">
+                          <input type="checkbox"
+                            checked={draft.metadata.adultContentReviewed ?? false}
+                            onChange={(e) => setDraft({ ...draft, metadata: { ...draft.metadata, adultContentReviewed: e.target.checked } })}
+                          />
+                          I have reviewed the adult-content answer above for this manuscript and cover.
+                        </label>
+                      </div>
+                      <div className="field full">
+                        <label className="checkbox-row">
+                          <input type="checkbox"
+                            checked={draft.metadata.aiDisclosureConfirmed ?? false}
+                            onChange={(e) => setDraft({ ...draft, metadata: { ...draft.metadata, aiDisclosureConfirmed: e.target.checked } })}
+                          />
+                          I have reviewed the actual AI-generated content and will supply truthful tool names where KDP requests them.
                         </label>
                       </div>
                     </div>
