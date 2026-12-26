@@ -423,4 +423,61 @@ public sealed class KdpPublishGuardTests
         Assert.False(AppUpdateService.IsNewerVersion("v0.8.8", "0.9.1"));
         Assert.False(AppUpdateService.IsNewerVersion("not-a-version", "0.9.1"));
     }
+
+    [Fact]
+    public void PortableMediaService_RoundTripsBooksAssetsAndSettingsAcrossMachines()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "dtw-usb-test-" + Guid.NewGuid().ToString("N"));
+        var machineADir = Path.Combine(tempRoot, "machineA");
+        var machineBDir = Path.Combine(tempRoot, "machineB");
+        var usbDriveDir = Path.Combine(tempRoot, "usbDrive");
+        Directory.CreateDirectory(machineADir);
+        Directory.CreateDirectory(machineBDir);
+        Directory.CreateDirectory(usbDriveDir);
+
+        try
+        {
+            var msPath = Path.Combine(machineADir, "novel.txt");
+            var covPath = Path.Combine(machineADir, "cover.jpg");
+            File.WriteAllText(msPath, "Chapter 1\n\nOnce upon a time on a quiet moor.");
+            File.WriteAllBytes(covPath, [0xFF, 0xD8, 0xFF, 0xD9]);
+
+            var storeA = new ProjectStore(Path.Combine(machineADir, "projects"));
+            var salesA = new KdpSalesService(Path.Combine(machineADir, "sales.json"));
+            var book = new BookProject
+            {
+                Format = "paperback",
+                Metadata = new BookMetadata { Title = "Bookshelf On The Go", AuthorFirstName = "Eleanor", AuthorLastName = "Vance" },
+                Assets = new BookAssets { ManuscriptPath = msPath, CoverPath = covPath }
+            };
+            storeA.SaveProject(book);
+
+            var portable = new PortableMediaService();
+            var exported = portable.ExportToPortableRoot(usbDriveDir, storeA, salesA, new PortableStudioSettings("gold", "", "0.9.2"), includeInstaller: false);
+            Assert.True(exported.Ok);
+            Assert.Equal(1, exported.BooksExported);
+            Assert.Equal(1, exported.ManuscriptsCopied);
+            Assert.Equal(1, exported.CoversCopied);
+
+            // Simulate plugging USB into Machine B
+            var storeB = new ProjectStore(Path.Combine(machineBDir, "projects"));
+            var salesB = new KdpSalesService(Path.Combine(machineBDir, "sales.json"));
+            var imported = portable.ImportFromPortableRoot(usbDriveDir, storeB, salesB, machineBDir);
+            Assert.True(imported.Ok);
+            Assert.Equal(1, imported.BooksImported);
+            Assert.Equal(1, imported.ManuscriptsRestored);
+            Assert.Equal(1, imported.CoversRestored);
+            Assert.Equal("gold", imported.Settings?.Theme);
+
+            var restoredBook = Assert.Single(storeB.ListProjects());
+            Assert.Equal("Bookshelf On The Go", restoredBook.Metadata.Title);
+            Assert.True(File.Exists(restoredBook.Assets.ManuscriptPath));
+            Assert.True(File.Exists(restoredBook.Assets.CoverPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

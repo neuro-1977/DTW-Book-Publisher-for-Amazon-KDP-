@@ -39,7 +39,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "0.9.1";
+        const string appVersion = "0.9.2";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
@@ -47,6 +47,7 @@ public static class Program
         builder.Services.AddSingleton<BrowserExtensionBridgeService>();
         builder.Services.AddSingleton<KdpSalesService>();
         builder.Services.AddSingleton(_ => new AppUpdateService(appVersion));
+        builder.Services.AddSingleton<PortableMediaService>();
         builder.Services.AddSingleton<KdpAutomationService>();
         builder.Services.AddSingleton<GeminiPartnerService>();
 
@@ -82,6 +83,25 @@ public static class Program
             var dest = string.IsNullOrWhiteSpace(request.Destination) ? "downloads" : request.Destination;
             var result = await updater.DownloadInstallerAsync(dest, request.DownloadUrl, request.Version, ct).ConfigureAwait(false);
             return result.Ok ? Results.Ok(result) : Results.BadRequest(result);
+        });
+
+        app.MapGet("/api/portable/drives", (PortableMediaService portable) =>
+            Results.Ok(new { drives = portable.ListRemovableDrives() }));
+
+        app.MapPost("/api/portable/export", (PortableExportRequest req, PortableMediaService portable, ProjectStore store, KdpSalesService sales) =>
+        {
+            var settings = new PortableStudioSettings(
+                Theme: string.IsNullOrWhiteSpace(req.Theme) ? "dark" : req.Theme.Trim(),
+                LastExportedUtc: DateTimeOffset.UtcNow.ToString("O"),
+                AppVersion: appVersion);
+            var res = portable.ExportToPortableRoot(req.TargetRoot ?? string.Empty, store, sales, settings, req.IncludeInstaller);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/portable/import", (PortableImportRequest req, PortableMediaService portable, ProjectStore store, KdpSalesService sales) =>
+        {
+            var res = portable.ImportFromPortableRoot(req.SourceRoot ?? string.Empty, store, sales);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
         app.MapGet("/api/kdp/guard-status", (KdpDomSelectors selectors, ProjectStore store) => Results.Ok(new
@@ -854,4 +874,6 @@ public static class Program
     private sealed record CaptureCoverRequest(BookProject? Project, string? Prompt, bool CaptureExistingOnly = false);
     private sealed record ExtensionHeartbeatRequest(string? Version, List<ExtensionTabSummary>? Tabs);
     private sealed record UpdateDownloadRequest(string? Destination, string? DownloadUrl, string? Version);
+    private sealed record PortableExportRequest(string? TargetRoot, string? Theme, bool IncludeInstaller = true);
+    private sealed record PortableImportRequest(string? SourceRoot);
 }

@@ -122,6 +122,15 @@ interface AppUpdateInfo {
   error: string;
 }
 
+interface RemovableDriveInfo {
+  rootPath: string;
+  volumeLabel: string;
+  freeBytes: number;
+  totalBytes: number;
+  hasExistingBookshelf: boolean;
+  existingBookCount: number;
+}
+
 interface ExtensionStatus {
   connected: boolean;
   extensionVersion: string;
@@ -315,6 +324,12 @@ export default function App() {
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateSavedPath, setUpdateSavedPath] = useState('');
+  const [showUsbModal, setShowUsbModal] = useState(false);
+  const [usbDrives, setUsbDrives] = useState<RemovableDriveInfo[]>([]);
+  const [selectedUsbRoot, setSelectedUsbRoot] = useState('');
+  const [includeUsbInstaller, setIncludeUsbInstaller] = useState(true);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbStatusMsg, setUsbStatusMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -383,6 +398,84 @@ export default function App() {
   useEffect(() => {
     void handleCheckUpdates(false);
   }, []);
+
+  async function refreshUsbDrives() {
+    try {
+      const res = await fetch('/api/portable/drives');
+      if (!res.ok) return;
+      const data = await res.json();
+      const drives: RemovableDriveInfo[] = data.drives || [];
+      setUsbDrives(drives);
+      if (drives.length > 0 && !drives.some((d) => d.rootPath === selectedUsbRoot)) {
+        setSelectedUsbRoot(drives[0].rootPath);
+      }
+    } catch {
+      // Ignore transient USB scan error.
+    }
+  }
+
+  async function handleOpenUsbModal() {
+    setUsbStatusMsg('');
+    setShowUsbModal(true);
+    await refreshUsbDrives();
+  }
+
+  async function handleExportToUsb() {
+    if (!selectedUsbRoot) return;
+    setUsbBusy(true);
+    setUsbStatusMsg('');
+    try {
+      const res = await fetch('/api/portable/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRoot: selectedUsbRoot,
+          theme,
+          includeInstaller: includeUsbInstaller,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setUsbStatusMsg(data.error || 'Could not export bookshelf to USB drive.');
+        return;
+      }
+      setUsbStatusMsg(data.message);
+      setNotice({ text: data.message });
+      await refreshUsbDrives();
+    } catch {
+      setUsbStatusMsg('Could not reach portable export service.');
+    } finally {
+      setUsbBusy(false);
+    }
+  }
+
+  async function handleImportFromUsb() {
+    if (!selectedUsbRoot) return;
+    setUsbBusy(true);
+    setUsbStatusMsg('');
+    try {
+      const res = await fetch('/api/portable/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceRoot: selectedUsbRoot }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setUsbStatusMsg(data.error || 'Could not load bookshelf from USB drive.');
+        return;
+      }
+      if (data.settings?.theme && ['dark', 'gold', 'copper', 'paper'].includes(data.settings.theme)) {
+        setTheme(data.settings.theme as StudioTheme);
+      }
+      setUsbStatusMsg(data.message);
+      setNotice({ text: data.message });
+      await refreshAll(true);
+    } catch {
+      setUsbStatusMsg('Could not reach portable import service.');
+    } finally {
+      setUsbBusy(false);
+    }
+  }
 
   async function refreshAll(autoSelectFirst = false) {
     try {
@@ -1419,6 +1512,15 @@ export default function App() {
           )}
           <button
             type="button"
+            className="pill"
+            style={{ cursor: 'pointer' }}
+            title="Bookshelf on the Go — Export or load books, covers, and settings from a USB drive"
+            onClick={() => void handleOpenUsbModal()}
+          >
+            USB BOOKSHELF
+          </button>
+          <button
+            type="button"
             className={`pill ${updateInfo?.updateAvailable ? 'ok' : ''}`}
             style={{ cursor: 'pointer' }}
             title={
@@ -1567,6 +1669,124 @@ export default function App() {
                 onClick={() => void handleDownloadUpdate('downloads')}
               >
                 {downloadingUpdate ? 'Downloading...' : 'Download to Downloads'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUsbModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bookshelf on the Go — Removable USB Media"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(0, 0, 0, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            className="editorial-card"
+            style={{
+              maxWidth: 560,
+              width: '100%',
+              margin: 0,
+              border: '1px solid var(--accent-border)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.7)',
+            }}
+          >
+            <div className="hero-top">
+              <div>
+                <h2 className="editorial-card-title" style={{ fontSize: 20 }}>
+                  Bookshelf on the Go (USB Drive)
+                </h2>
+                <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                  Save copies of all your books, manuscripts, covers, sales history, and studio
+                  settings onto your USB drive so you can carry your bookshelf to any computer.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={usbBusy}
+                onClick={() => void refreshUsbDrives()}
+              >
+                Refresh USB
+              </button>
+            </div>
+
+            <div className="grid-form" style={{ marginTop: 14 }}>
+              <div className="field full">
+                <label htmlFor="usb-drive-select">Detected Removable USB Drive</label>
+                {usbDrives.length === 0 ? (
+                  <div className="notice">
+                    No removable USB drive detected yet. Plug in your personalised USB drive and
+                    click <strong>Refresh USB</strong>.
+                  </div>
+                ) : (
+                  <select
+                    id="usb-drive-select"
+                    value={selectedUsbRoot}
+                    onChange={(e) => setSelectedUsbRoot(e.target.value)}
+                  >
+                    {usbDrives.map((d) => (
+                      <option key={d.rootPath} value={d.rootPath}>
+                        {d.rootPath} ({d.volumeLabel}) — {(d.freeBytes / (1024 * 1024 * 1024)).toFixed(1)} GB free
+                        {d.hasExistingBookshelf ? ` · ${d.existingBookCount} book(s) on USB` : ' · Ready'}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="field full">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={includeUsbInstaller}
+                    onChange={(e) => setIncludeUsbInstaller(e.target.checked)}
+                  />
+                  Also copy DTW Book Publisher installer onto the USB drive (if available on this PC)
+                </label>
+              </div>
+            </div>
+
+            {usbStatusMsg && (
+              <div className="notice" style={{ marginTop: 12 }}>
+                {usbStatusMsg}
+              </div>
+            )}
+
+            <div className="hero-actions" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={usbBusy}
+                onClick={() => setShowUsbModal(false)}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={usbBusy || !selectedUsbRoot}
+                onClick={() => void handleImportFromUsb()}
+              >
+                {usbBusy ? 'Working...' : 'Load Bookshelf from USB'}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={usbBusy || !selectedUsbRoot}
+                onClick={() => void handleExportToUsb()}
+              >
+                {usbBusy ? 'Working...' : 'Export to Removable Media'}
               </button>
             </div>
           </div>
