@@ -171,6 +171,55 @@ public sealed class KdpPublishGuardTests
     }
 
     [Fact]
+    public void AuthorDeclarationsDefaultToUnreviewedAndRequireExplicitJsonValues()
+    {
+        var project = new BookProject();
+        Assert.False(project.Metadata.PublishingRightsConfirmed);
+        Assert.False(project.Metadata.AdultContentReviewed);
+        Assert.False(project.Metadata.AiDisclosureConfirmed);
+        const string reviewed = """
+            {
+              "metadata": {
+                "publishingRightsConfirmed": true,
+                "adultContentReviewed": true,
+                "aiDisclosureConfirmed": true,
+                "adultContent": false,
+                "aiDisclosure": { "text": "AI-Assisted", "images": "None", "translations": "None" }
+              }
+            }
+            """;
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<BookProject>(
+            reviewed, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(parsed);
+        Assert.True(parsed.Metadata.PublishingRightsConfirmed);
+        Assert.True(parsed.Metadata.AdultContentReviewed);
+        Assert.True(parsed.Metadata.AiDisclosureConfirmed);
+        Assert.Equal("AI-Assisted", parsed.Metadata.AiDisclosure.Text);
+    }
+
+    [Fact]
+    public void BrowserBridgeNeverInventsCopyrightAiProvidersOrDraftConfirmation()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        string? source = null;
+        for (var depth = 0; depth < 9 && directory is not null; depth++, directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "extension", "background.js");
+            if (!File.Exists(candidate)) continue;
+            source = File.ReadAllText(candidate);
+            break;
+        }
+
+        Assert.NotNull(source);
+        Assert.Contains("b.publishingRightsConfirmed === true", source, StringComparison.Ordinal);
+        Assert.Contains("b.aiDisclosureConfirmed === true", source, StringComparison.Ordinal);
+        Assert.Contains("b.adultContentReviewed === true", source, StringComparison.Ordinal);
+        Assert.Contains("draftPersisted: false", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("const toolName = txt.includes('image') ? 'Gemini' : 'Multiple';", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Saved safely via", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BookProject_DeserializesStringStageFromReactUiPayload()
     {
         const string uiJson = """
