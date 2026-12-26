@@ -202,8 +202,6 @@ public sealed class KdpAutomationService
                 : "Save as Draft was not available. No KDP draft was saved or verified.",
             Logs: logs);
 
-    }
-
     /// <summary>
     /// Opens KDP Bookshelf in the persistent Chrome profile and captures a sanitized list
     /// of visible interactive DOM controls (stripping all tokens, cookies, and account IDs).
