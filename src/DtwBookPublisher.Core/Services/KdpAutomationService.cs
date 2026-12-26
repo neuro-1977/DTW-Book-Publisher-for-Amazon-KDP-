@@ -104,14 +104,14 @@ public sealed class KdpAutomationService
             : "Live KDP DOM selectors verified.";
         Log("SelectorCheck", selectorStatus, isGuard: true);
 
-        Log("SaveAsDraft", "[SIMULATION] Would click 'Save as Draft' on Tab 3.");
-        Log("HardStopGuard", "HARD STOP TRIGGERED: Terminated safely at Save as Draft. Publish button was NEVER clicked.", isGuard: true);
+        Log("SaveAsDraft", "[SIMULATION] Would click 'Save as Draft' on Tab 3; no KDP draft was actually saved.");
+        Log("HardStopGuard", "HARD STOP TRIGGERED: Simulated a Save as Draft boundary. Publish button was NEVER clicked.", isGuard: true);
 
         return new KdpRunResult(
             Succeeded: true,
-            FinalStage: KdpPipelineStage.SavedAsDraft,
+            FinalStage: KdpPipelineStage.Draft,
             StoppedAtSaveAsDraft: true,
-            Summary: $"Dry-run simulation passed for \"{title}\" — stopped safely at Save as Draft.",
+            Summary: $"Dry-run simulation passed for \"{title}\". No Amazon KDP draft has been created or verified.",
             Logs: logs);
     }
 
@@ -175,40 +175,32 @@ public sealed class KdpAutomationService
         // Tab 3: Pricing
         await ConfigurePricingTabAsync(page, project, Log, cancellationToken).ConfigureAwait(false);
 
-        // Safe terminus: Save as Draft
+        // Safe terminus: a successful Playwright click only proves dispatch, NOT
+        // that Amazon persisted the draft or that it appears in the Bookshelf.
         var saveDraft = page.Locator(_selectors.SaveAsDraftButton).First;
-        if (await saveDraft.IsVisibleAsync().ConfigureAwait(false))
+        if (!await saveDraft.IsVisibleAsync().ConfigureAwait(false))
         {
-            await saveDraft.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
-            Log("SaveAsDraft", "Clicked 'Save as Draft' safely.");
-        }
-        else
-        {
-            Log("SaveAsDraft", "Save as Draft button not yet visible on current KDP view; left browser open for interactive inspection.", isGuard: true);
+            Log("SaveAsDraft", "Save as Draft button was not visible. No save was attempted.", isGuard: true);
+            return BuildUnverifiedSaveAsDraftResult(clicked: false, logs);
         }
 
-        // Hard-Stop Guard: NEVER click Publish while StopBeforePublish / DryRun is active.
-        if (guard.StopBeforePublish || guard.DryRun || !guard.ExplicitProductionPublishConfirmed)
-        {
-            Log("HardStopGuard", "HARD STOP TRIGGERED: Terminated safely after Save as Draft. Publish button was NOT clicked.", isGuard: true);
-            return new KdpRunResult(
-                Succeeded: true,
-                FinalStage: KdpPipelineStage.SavedAsDraft,
-                StoppedAtSaveAsDraft: true,
-                Summary: "Book saved as Draft on Amazon KDP. Hard-stop guard prevented final Publish.",
-                Logs: logs);
-        }
+        await saveDraft.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
+        Log("SaveAsDraft", "Clicked Save as Draft. KDP server-side persistence is not verified.", isGuard: true);
 
-        // Defense-in-depth check before any future production publish action.
-        AssertSafeStopBeforePublish(guard);
-
-        return new KdpRunResult(
-            Succeeded: true,
-            FinalStage: KdpPipelineStage.SavedAsDraft,
-            StoppedAtSaveAsDraft: true,
-            Summary: "Pipeline completed at Save as Draft.",
-            Logs: logs);
+        // A future live Bookshelf readback can turn this into confirmed success.
+        // Never claim a saved KDP draft on the strength of a button click alone.
+        return BuildUnverifiedSaveAsDraftResult(clicked: true, logs);
     }
+
+    public static KdpRunResult BuildUnverifiedSaveAsDraftResult(bool clicked, IReadOnlyList<KdpRunLogEntry> logs)
+        => new(
+            Succeeded: false,
+            FinalStage: clicked ? KdpPipelineStage.PricingConfigured : KdpPipelineStage.Draft,
+            StoppedAtSaveAsDraft: clicked,
+            Summary: clicked
+                ? "Save as Draft was clicked; KDP server-side persistence is unverified. Confirm the draft in the existing Bookshelf before marking success."
+                : "Save as Draft was not available. No KDP draft was saved or verified.",
+            Logs: logs);
 
     /// <summary>
     /// Opens KDP Bookshelf in the persistent Chrome profile and captures a sanitized list

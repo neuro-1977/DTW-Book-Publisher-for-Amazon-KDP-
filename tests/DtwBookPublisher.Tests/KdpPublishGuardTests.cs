@@ -151,8 +151,72 @@ public sealed class KdpPublishGuardTests
 
         Assert.True(result.Succeeded);
         Assert.True(result.StoppedAtSaveAsDraft);
-        Assert.Equal(KdpPipelineStage.SavedAsDraft, result.FinalStage);
+        Assert.Equal(KdpPipelineStage.Draft, result.FinalStage);
+        Assert.Contains("No Amazon KDP draft", result.Summary, StringComparison.Ordinal);
         Assert.Contains(result.Logs, entry => entry.Stage == "HardStopGuard" && entry.Message.Contains("NEVER clicked", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void DraftClickWithoutServerReadbackCannotClaimSavedBook()
+    {
+        var clicked = KdpAutomationService.BuildUnverifiedSaveAsDraftResult(true, []);
+        Assert.False(clicked.Succeeded);
+        Assert.True(clicked.StoppedAtSaveAsDraft);
+        Assert.Equal(KdpPipelineStage.PricingConfigured, clicked.FinalStage);
+        Assert.Contains("unverified", clicked.Summary, StringComparison.OrdinalIgnoreCase);
+        var unavailable = KdpAutomationService.BuildUnverifiedSaveAsDraftResult(false, []);
+        Assert.False(unavailable.Succeeded);
+        Assert.False(unavailable.StoppedAtSaveAsDraft);
+        Assert.Equal(KdpPipelineStage.Draft, unavailable.FinalStage);
+    }
+
+    [Fact]
+    public void AuthorDeclarationsDefaultToUnreviewedAndRequireExplicitJsonValues()
+    {
+        var project = new BookProject();
+        Assert.False(project.Metadata.PublishingRightsConfirmed);
+        Assert.False(project.Metadata.AdultContentReviewed);
+        Assert.False(project.Metadata.AiDisclosureConfirmed);
+        const string reviewed = """
+            {
+              "metadata": {
+                "publishingRightsConfirmed": true,
+                "adultContentReviewed": true,
+                "aiDisclosureConfirmed": true,
+                "adultContent": false,
+                "aiDisclosure": { "text": "AI-Assisted", "images": "None", "translations": "None" }
+              }
+            }
+            """;
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<BookProject>(
+            reviewed, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(parsed);
+        Assert.True(parsed.Metadata.PublishingRightsConfirmed);
+        Assert.True(parsed.Metadata.AdultContentReviewed);
+        Assert.True(parsed.Metadata.AiDisclosureConfirmed);
+        Assert.Equal("AI-Assisted", parsed.Metadata.AiDisclosure.Text);
+    }
+
+    [Fact]
+    public void BrowserBridgeNeverInventsCopyrightAiProvidersOrDraftConfirmation()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        string? source = null;
+        for (var depth = 0; depth < 9 && directory is not null; depth++, directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "extension", "background.js");
+            if (!File.Exists(candidate)) continue;
+            source = File.ReadAllText(candidate);
+            break;
+        }
+
+        Assert.NotNull(source);
+        Assert.Contains("b.publishingRightsConfirmed === true", source, StringComparison.Ordinal);
+        Assert.Contains("b.aiDisclosureConfirmed === true", source, StringComparison.Ordinal);
+        Assert.Contains("b.adultContentReviewed === true", source, StringComparison.Ordinal);
+        Assert.Contains("draftPersisted: false", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("const toolName = txt.includes('image') ? 'Gemini' : 'Multiple';", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Saved safely via", source, StringComparison.Ordinal);
     }
 
     [Fact]

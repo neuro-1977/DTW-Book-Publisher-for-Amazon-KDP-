@@ -50,6 +50,10 @@ public sealed class BookMetadata
     public List<string> Keywords { get; set; } = [];
     public List<string> Categories { get; set; } = [];
     public bool AdultContent { get; set; }
+    // Author attestations for one KDP draft run. Never infer these from defaults.
+    public bool PublishingRightsConfirmed { get; set; }
+    public bool AdultContentReviewed { get; set; }
+    public bool AiDisclosureConfirmed { get; set; }
     public AiDisclosureSettings AiDisclosure { get; set; } = new();
 }
 
