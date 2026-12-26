@@ -1,0 +1,218 @@
+using DtwBookPublisher.Core.Models;
+
+namespace DtwBookPublisher.Core.Services;
+
+public sealed record PromptCatalogItem(
+    string Id,
+    string Category,
+    string Title,
+    string Summary,
+    string Template,
+    bool RequiresExcerpt = false);
+
+/// <summary>
+/// Curated warmup, editorial suggestion, and cover-art prompt catalog for
+/// Gemini (https://gemini.google.com/) as DTW Book Publisher's browser partner.
+/// Strictly preserves human authorship: advisory feedback and visual asset support only.
+/// </summary>
+public static class GeminiPromptCatalog
+{
+    public const string PartnerUrl = "https://gemini.google.com/";
+
+    public static IReadOnlyList<PromptCatalogItem> GetAll() =>
+    [
+        new(
+            Id: "editorial-warmup",
+            Category: "Warmup",
+            Title: "Editorial Partner Warmup (Preserve Human Voice)",
+            Summary: "Grounds a new Gemini chat as a warm, constructive continuity editor who never ghostwrites.",
+            Template:
+"""
+You are my advisory editorial partner for my self-written book "{{TITLE}}"{{SUBTITLE_LINE}} by {{AUTHOR}} (Format: {{FORMAT}}).
+
+STRICT AUTHORSHIP RULES:
+1. I write 100% of the prose myself. Never rewrite whole chapters or replace my personal voice.
+2. Focus on continuity checks, plot holes, timeline slips, character consistency, pacing notes, and clear, encouraging suggestions.
+3. When you spot an issue, quote the brief phrase, explain why it feels off, and offer 1–2 concise options I can adapt in my own words.
+
+Book summary / blurb so far:
+{{BLURB}}
+
+Keywords / themes: {{KEYWORDS}}
+
+Please confirm you are warmed up and ready to review chapters or answer editorial questions under these rules.
+"""),
+        new(
+            Id: "cover-art-warmup",
+            Category: "Warmup",
+            Title: "Cover Art Director Warmup (Amazon KDP Specs)",
+            Summary: "Warms up Gemini for Amazon KDP portrait cover composition, mood, and genre alignment.",
+            Template:
+"""
+You are my cover art director for my self-published Amazon KDP {{FORMAT}} titled "{{TITLE}}"{{SUBTITLE_LINE}} by {{AUTHOR}}.
+
+DESIGN GUIDELINES:
+- Portrait book-cover orientation (Amazon KDP eBook ratio 1:1.6, e.g., 1600x2560).
+- Clear focal imagery that reads well even at small Amazon storefront thumbnail size.
+- Leave clean, uncluttered breathing room near the top for the title and near the bottom for the author name.
+- Match the emotional tone of the story below.
+
+Story blurb:
+{{BLURB}}
+
+Themes / keywords: {{KEYWORDS}}
+
+Please confirm you understand the brief and suggest 3 visual directions we can generate as cover art.
+"""),
+        new(
+            Id: "continuity-check",
+            Category: "Editorial",
+            Title: "Chapter Continuity & Plot-Hole Check",
+            Summary: "Checks pasted chapter text for character, timeline, location, or logic slips.",
+            RequiresExcerpt: true,
+            Template:
+"""
+Please perform a read-only continuity and logic check on this excerpt from "{{TITLE}}" by {{AUTHOR}}.
+
+Do NOT rewrite my prose. Instead, list:
+1. Any continuity or factual contradictions (characters, names, timeline, objects, locations).
+2. Any moments where a reader might get confused about who is speaking or what just happened.
+3. One thing that is working really well in this passage.
+
+Excerpt / chapter notes:
+{{EXCERPT}}
+"""),
+        new(
+            Id: "pacing-clarity",
+            Category: "Editorial",
+            Title: "Pacing, Flow & Dialogue Suggestions",
+            Summary: "Flags slow stretches or awkward dialogue with short, voice-preserving suggestions.",
+            RequiresExcerpt: true,
+            Template:
+"""
+Please review this excerpt from "{{TITLE}}" for pacing, clarity, and natural dialogue.
+Keep my writing style intact — give bullet-point editorial suggestions only (no full rewrites).
+
+Excerpt:
+{{EXCERPT}}
+"""),
+        new(
+            Id: "blurb-polish",
+            Category: "Editorial",
+            Title: "KDP Blurb & 7 Amazon Keywords",
+            Summary: "Suggests 3 compelling Amazon KDP blurb variations and 7 high-relevance search keywords.",
+            Template:
+"""
+Help me polish the Amazon KDP listing copy for "{{TITLE}}"{{SUBTITLE_LINE}} by {{AUTHOR}} ({{FORMAT}}).
+
+Current draft blurb:
+{{BLURB}}
+
+Current keywords: {{KEYWORDS}}
+Additional story notes:
+{{EXCERPT}}
+
+Please provide:
+1. Three punchy Amazon KDP book-description options (short hook + stakes + warm closing line).
+2. Seven strong Amazon KDP search keyword phrases (each under 50 characters, no trademarked names).
+3. Top 3 recommended Amazon KDP categories.
+"""),
+        new(
+            Id: "cover-concept-main",
+            Category: "Cover Art",
+            Title: "Generate Full KDP Cover Art Concept",
+            Summary: "Creates a vertical Amazon KDP book cover image prompt from your title, blurb, and scene notes.",
+            Template:
+"""
+Generate a vertical portrait book cover illustration (2:3 / KDP eBook proportions) for "{{TITLE}}"{{SUBTITLE_LINE}} by {{AUTHOR}}.
+
+Story mood & blurb:
+{{BLURB}}
+
+Key themes: {{KEYWORDS}}
+Visual scene / art direction notes:
+{{EXCERPT}}
+
+Style requirements:
+- Rich, atmospheric, high-contrast focal artwork that looks striking at both full size and small Amazon thumbnail size.
+- Crisp professional publishing quality, warm cinematic lighting.
+- Keep the upper third and lower edge clean and uncluttered so book title and author typography sit legibly.
+"""),
+        new(
+            Id: "cover-clean-artwork",
+            Category: "Cover Art",
+            Title: "Generate Text-Free Cover Illustration",
+            Summary: "Requests pure text-free vertical artwork so you can overlay crisp typography cleanly.",
+            Template:
+"""
+Generate a vertical portrait book cover illustration with NO text, NO letters, and NO watermarks anywhere in the image.
+
+Book inspiration: "{{TITLE}}" — {{BLURB}}
+Themes: {{KEYWORDS}}
+Specific visual details to include:
+{{EXCERPT}}
+
+Composition:
+- Portrait book-cover aspect ratio (2:3).
+- Strong central focal subject with generous calm negative space at the top and bottom for later title and author placement.
+- High-craft painted editorial illustration style.
+"""),
+        new(
+            Id: "chapter-vignette",
+            Category: "Cover Art",
+            Title: "Chapter Header Vignette Illustration",
+            Summary: "Generates a small tasteful ink/sepia vignette suitable for chapter headings inside the book.",
+            Template:
+"""
+Generate a clean, minimalist black-and-white fine-line ink vignette illustration suitable for a book chapter header inside "{{TITLE}}".
+
+Motif / scene inspiration:
+{{EXCERPT}}
+
+Requirements:
+- Simple horizontal ornament on a pure white background, no text, crisp high-contrast ink lines that print cleanly on Kindle e-ink and paperback paper.
+""")
+    ];
+
+    public static string Render(string promptId, BookProject? project, string? excerpt = null)
+    {
+        var item = GetAll().FirstOrDefault(p => string.Equals(p.Id, promptId, StringComparison.OrdinalIgnoreCase))
+            ?? GetAll()[0];
+
+        var title = string.IsNullOrWhiteSpace(project?.Metadata.Title)
+            ? "(Your Book Title)"
+            : project!.Metadata.Title.Trim();
+
+        var subtitle = project?.Metadata.Subtitle?.Trim();
+        var subtitleLine = string.IsNullOrWhiteSpace(subtitle) ? string.Empty : $" — {subtitle}";
+
+        var author = $"{project?.Metadata.AuthorFirstName} {project?.Metadata.AuthorLastName}".Trim();
+        if (string.IsNullOrWhiteSpace(author)) author = "Auntie DTW";
+
+        var format = string.Equals(project?.Format, "paperback", StringComparison.OrdinalIgnoreCase)
+            ? "Paperback"
+            : "Kindle eBook";
+
+        var blurb = string.IsNullOrWhiteSpace(project?.Metadata.DescriptionHtml)
+            ? "(Add your book blurb in Tab 1 Details to personalize this automatically.)"
+            : project!.Metadata.DescriptionHtml.Trim();
+
+        var keywords = project?.Metadata.Keywords is { Count: > 0 } kw
+            ? string.Join(", ", kw)
+            : "(No keywords set yet)";
+
+        var sceneText = string.IsNullOrWhiteSpace(excerpt)
+            ? "(Paste a chapter excerpt or describe the cover scene here.)"
+            : excerpt.Trim();
+
+        return item.Template
+            .Replace("{{TITLE}}", title, StringComparison.Ordinal)
+            .Replace("{{SUBTITLE_LINE}}", subtitleLine, StringComparison.Ordinal)
+            .Replace("{{AUTHOR}}", author, StringComparison.Ordinal)
+            .Replace("{{FORMAT}}", format, StringComparison.Ordinal)
+            .Replace("{{BLURB}}", blurb, StringComparison.Ordinal)
+            .Replace("{{KEYWORDS}}", keywords, StringComparison.Ordinal)
+            .Replace("{{EXCERPT}}", sceneText, StringComparison.Ordinal)
+            .Trim();
+    }
+}

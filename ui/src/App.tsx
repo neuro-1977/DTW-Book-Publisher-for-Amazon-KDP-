@@ -71,7 +71,16 @@ interface FileCheckInfo {
   sizeBytes: number;
 }
 
-type EditorTab = 'details' | 'assets' | 'pricing';
+interface PromptCatalogItem {
+  id: string;
+  category: string;
+  title: string;
+  summary: string;
+  template: string;
+  requiresExcerpt: boolean;
+}
+
+type EditorTab = 'details' | 'assets' | 'pricing' | 'gemini';
 
 const DEFAULT_GUARD: GuardStatus = {
   stopBeforePublish: true,
@@ -136,7 +145,12 @@ export default function App() {
   const [categoriesText, setCategoriesText] = useState('');
   const [manuscriptInfo, setManuscriptInfo] = useState<FileCheckInfo | null>(null);
   const [coverInfo, setCoverInfo] = useState<FileCheckInfo | null>(null);
-  const [coverVersion, setCoverVersion] = useState(0);
+  const [coverDims, setCoverDims] = useState<{ w: number; h: number } | null>(null);
+  const [catalog, setCatalog] = useState<PromptCatalogItem[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState<string>('All');
+  const [selectedPromptId, setSelectedPromptId] = useState<string>('editorial-warmup');
+  const [excerptText, setExcerptText] = useState<string>('');
+  const [renderedPrompt, setRenderedPrompt] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -154,9 +168,10 @@ export default function App() {
 
   async function refreshAll() {
     try {
-      const [guardRes, projRes] = await Promise.all([
+      const [guardRes, projRes, catRes] = await Promise.all([
         fetch('/api/kdp/guard-status'),
         fetch('/api/projects'),
+        fetch('/api/gemini/catalog'),
       ]);
       if (guardRes.ok) {
         setGuard(await guardRes.json());
@@ -164,6 +179,12 @@ export default function App() {
       if (projRes.ok) {
         const list: BookProject[] = await projRes.json();
         setProjects(list);
+      }
+      if (catRes.ok) {
+        const catData = await catRes.json();
+        if (Array.isArray(catData.items)) {
+          setCatalog(catData.items);
+        }
       }
     } catch {
       setNotice({
@@ -272,7 +293,6 @@ export default function App() {
       }
       const saved: BookProject = await res.json();
       setDraft(saved);
-      setCoverVersion((v) => v + 1);
       await refreshAll();
       setNotice({ text: `Saved "${saved.metadata.title || 'Untitled'}" locally.` });
       return saved;
@@ -314,12 +334,33 @@ export default function App() {
           setDraft({ ...draft, assets: { ...draft.assets, manuscriptPath: data.path } });
           void checkLocalFile(data.path, setManuscriptInfo);
         } else {
+          setCoverDims(null);
           setDraft({ ...draft, assets: { ...draft.assets, coverPath: data.path } });
           void checkLocalFile(data.path, setCoverInfo);
         }
       }
     } catch {
       setNotice({ text: 'Desktop file picker requires the Windows app host.', isError: true });
+    }
+  }
+
+  async function handleInspectKdpDom() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/kdp/inspect-dom', { method: 'POST' });
+      const data = await res.json();
+      if (Array.isArray(data.logs)) {
+        setLogs(data.logs);
+      }
+      setNotice({
+        text: data.summary || data.error || 'KDP DOM inspection completed.',
+        isError: !res.ok || data.succeeded === false,
+      });
+    } catch {
+      setNotice({ text: 'Could not reach local KDP DOM inspector.', isError: true });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -362,6 +403,91 @@ export default function App() {
     }
   }
 
+  async function renderGeminiPrompt(promptId: string, projectOverride?: BookProject | null, excerptOverride?: string) {
+    const activeProject = projectOverride ?? draft;
+    const activeExcerpt = excerptOverride ?? excerptText;
+    setSelectedPromptId(promptId);
+    try {
+      const res = await fetch('/api/gemini/render-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          promptId,
+          project: activeProject,
+          excerpt: activeExcerpt,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRenderedPrompt(data.renderedPrompt || '');
+      }
+    } catch {
+      const fallback = catalog.find((c) => c.id === promptId);
+      setRenderedPrompt(fallback?.template || '');
+    }
+  }
+
+  async function handleOpenGeminiPartner() {
+    const promptToSend = renderedPrompt.trim();
+    if (promptToSend && navigator.clipboard) {
+      await navigator.clipboard.writeText(promptToSend).catch(() => {});
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/gemini/open-partner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptToSend }),
+      });
+      const data = await res.json();
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'GeminiPartner',
+          message: data.message || 'Launched https://gemini.google.com/',
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({
+        text: data.message || 'Opened Gemini partner at https://gemini.google.com/.',
+        isError: !data.succeeded,
+      });
+    } catch {
+      setNotice({
+        text: 'Prompt copied to clipboard. Open https://gemini.google.com/ in your browser and paste.',
+        isError: true,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyPrompt() {
+    if (!renderedPrompt.trim()) return;
+    try {
+      await navigator.clipboard.writeText(renderedPrompt);
+      setNotice({ text: 'Prompt copied to clipboard — ready to paste into Gemini.' });
+    } catch {
+      setNotice({ text: 'Select the prompt text above and press Ctrl+C to copy.', isError: true });
+    }
+  }
+
+  useEffect(() => {
+    if (editorTab === 'gemini' && draft && selectedPromptId) {
+      void renderGeminiPrompt(selectedPromptId, draft, excerptText);
+    }
+  }, [editorTab, selectedPromptId]);
+
+  const filteredCatalog = useMemo(
+    () =>
+      catalogFilter === 'All'
+        ? catalog
+        : catalog.filter((item) => item.category === catalogFilter),
+    [catalog, catalogFilter]
+  );
+
   const estimatedRoyaltyGbp = useMemo(() => {
     if (!draft) return 0;
     const price = Number(draft.pricing.listPriceGbp) || 0;
@@ -372,11 +498,20 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div>
-          <h1 className="brand-title">DTW Book Publisher</h1>
-          <p className="brand-subtitle">
-            Local Amazon KDP Uploader &amp; Book Desk — Human Authorship First
-          </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+          <img
+            src="/favicon.png"
+            alt="DTW Book Publisher emblem"
+            width={44}
+            height={44}
+            style={{ borderRadius: '10px', flexShrink: 0 }}
+          />
+          <div>
+            <h1 className="brand-title">DTW Book Publisher</h1>
+            <p className="brand-subtitle">
+              Local Amazon KDP Uploader &amp; Book Desk — Human Authorship First
+            </p>
+          </div>
         </div>
         <div className="topbar-actions">
           <span className={`status-pill ${guard.phase1DomVerified ? '' : 'warn'}`}>
@@ -537,6 +672,15 @@ export default function App() {
               onClick={() => setEditorTab('pricing')}
             >
               3. Pricing &amp; Safe KDP Run
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={editorTab === 'gemini'}
+              className={`tab-btn ${editorTab === 'gemini' ? 'active' : ''}`}
+              onClick={() => setEditorTab('gemini')}
+            >
+              4. Gemini Partner (Images &amp; Editorial)
             </button>
           </div>
 
@@ -770,6 +914,7 @@ export default function App() {
                     value={draft.assets.coverPath}
                     onChange={(e) => {
                       const val = e.target.value;
+                      setCoverDims(null);
                       setDraft({ ...draft, assets: { ...draft.assets, coverPath: val } });
                       void checkLocalFile(val, setCoverInfo);
                     }}
@@ -786,17 +931,41 @@ export default function App() {
                 {coverInfo && (
                   <p className="card-meta" style={{ marginTop: 4 }}>
                     {coverInfo.exists
-                      ? `Verified on disk: ${coverInfo.fileName} (${Math.max(1, Math.round(coverInfo.sizeBytes / 1024))} KB)`
+                      ? `Verified on disk: ${coverInfo.fileName} (${Math.max(1, Math.round(coverInfo.sizeBytes / 1024))} KB${coverDims ? ` · ${coverDims.w}×${coverDims.h}px` : ''})`
                       : 'Cover image not found at that path yet.'}
                   </p>
                 )}
-                {coverInfo?.exists && (
-                  <img
-                    className="cover-preview"
-                    src={`/api/projects/${encodeURIComponent(draft.projectId)}/cover-preview?v=${coverVersion}`}
-                    alt="Selected book cover preview"
-                  />
-                )}
+                <div className="cover-preview-wrap">
+                  {coverInfo?.exists && draft.assets.coverPath.trim() && (
+                    <img
+                      className="cover-preview"
+                      src={`/api/system/image-preview?path=${encodeURIComponent(draft.assets.coverPath.trim())}`}
+                      alt="Selected book cover preview"
+                      onLoad={(e) => {
+                        const img = e.currentTarget;
+                        setCoverDims({ w: img.naturalWidth, h: img.naturalHeight });
+                      }}
+                    />
+                  )}
+                  <div style={{ flex: '1 1 260px' }}>
+                    <p className="card-meta" style={{ marginBottom: 10 }}>
+                      Need bespoke cover artwork generated from your story blurb and title? Launch
+                      the built-in <strong>Gemini Image Partner</strong> (<code>gemini.google.com</code>)
+                      with pre-warmed Amazon KDP cover prompts.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setCatalogFilter('Cover Art');
+                        setSelectedPromptId('cover-concept-main');
+                        setEditorTab('gemini');
+                      }}
+                    >
+                      Open Gemini Cover Art Prompts →
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="field full">
@@ -914,6 +1083,104 @@ export default function App() {
                   onClick={() => void handleRunPipeline('live')}
                 >
                   Launch Live KDP Draft Run (Playwright)
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  onClick={() => void handleInspectKdpDom()}
+                >
+                  Open KDP &amp; Inspect Live Selectors
+                </button>
+              </div>
+            </div>
+          )}
+
+          {editorTab === 'gemini' && (
+            <div className="card">
+              <div className="section-header" style={{ marginTop: 0 }}>
+                <div>
+                  <h3 className="card-title">Gemini Browser Partner (gemini.google.com)</h3>
+                  <p className="card-meta" style={{ marginBottom: 0 }}>
+                    Curated warmups, advisory editorial checks (never ghostwriting), and Amazon KDP
+                    cover art prompts — pre-filled with <strong>{draft.metadata.title || 'your book'}</strong>.
+                  </p>
+                </div>
+                <div className="topbar-actions">
+                  {(['All', 'Warmup', 'Editorial', 'Cover Art'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`tab-btn ${catalogFilter === cat ? 'active' : ''}`}
+                      style={{ padding: '6px 12px' }}
+                      onClick={() => setCatalogFilter(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="catalog-grid">
+                {filteredCatalog.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`catalog-card ${selectedPromptId === item.id ? 'selected' : ''}`}
+                    onClick={() => void renderGeminiPrompt(item.id)}
+                  >
+                    <span className="status-pill" style={{ alignSelf: 'flex-start' }}>
+                      {item.category}
+                    </span>
+                    <span className="catalog-card-title">{item.title}</span>
+                    <span className="catalog-card-summary">{item.summary}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid-form">
+                <div className="field full">
+                  <label htmlFor="gemini-excerpt">
+                    Chapter Excerpt or Cover Scene Notes (Optional — inserted into prompt)
+                  </label>
+                  <textarea
+                    id="gemini-excerpt"
+                    value={excerptText}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setExcerptText(next);
+                      void renderGeminiPrompt(selectedPromptId, draft, next);
+                    }}
+                    placeholder="Paste a chapter excerpt for continuity feedback, or describe the scene/mood you want Gemini to paint for your book cover..."
+                  />
+                </div>
+                <div className="field full">
+                  <label htmlFor="gemini-rendered">Ready-to-Send Prompt for Gemini</label>
+                  <textarea
+                    id="gemini-rendered"
+                    style={{ minHeight: 190 }}
+                    value={renderedPrompt}
+                    onChange={(e) => setRenderedPrompt(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="card-actions" style={{ marginTop: 16 }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy || !renderedPrompt.trim()}
+                  onClick={() => void handleOpenGeminiPartner()}
+                >
+                  Open Gemini (gemini.google.com) &amp; Prefill Prompt
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!renderedPrompt.trim()}
+                  onClick={() => void handleCopyPrompt()}
+                >
+                  Copy Prompt to Clipboard
                 </button>
               </div>
             </div>

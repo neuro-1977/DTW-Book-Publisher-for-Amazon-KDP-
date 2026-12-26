@@ -327,13 +327,57 @@ textarea {
   color: var(--ma-accent-bright);
 }
 
+.cover-preview-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+  margin-top: 12px;
+}
+
 .cover-preview {
   max-width: 220px;
   max-height: 320px;
   border-radius: 8px;
   border: 1px solid var(--ma-border);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   display: block;
-  margin-top: 12px;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.catalog-card {
+  text-align: left;
+  background: var(--ma-surface-elevated);
+  color: var(--ma-text);
+  border: 1px solid var(--ma-border);
+  border-radius: 10px;
+  padding: 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.catalog-card.selected {
+  border-color: var(--ma-accent-border);
+  background: var(--ma-accent-surface);
+}
+
+.catalog-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ma-text);
+}
+
+.catalog-card-summary {
+  font-size: 13px;
+  color: var(--ma-text-muted);
 }
 
 .log-box {

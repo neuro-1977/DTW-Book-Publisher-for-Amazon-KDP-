@@ -40,8 +40,9 @@ public static class Program
         });
 
         builder.Services.AddSingleton(_ => new ProjectStore());
-        builder.Services.AddSingleton(_ => new KdpDomSelectors());
+        builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
         builder.Services.AddSingleton<KdpAutomationService>();
+        builder.Services.AddSingleton<GeminiPartnerService>();
 
         var app = builder.Build();
 
@@ -57,9 +58,10 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.1.0",
+            version = "0.2.0",
             loopbackOnly = true,
             url = serverUrl,
+            geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
             timestampUtc = DateTimeOffset.UtcNow
         }));
 
@@ -125,6 +127,51 @@ public static class Program
             }
         });
 
+        app.MapGet("/api/system/image-preview", (string? path) =>
+        {
+            var trimmed = path?.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed) || !File.Exists(trimmed))
+            {
+                return Results.NotFound();
+            }
+
+            var ext = Path.GetExtension(trimmed).ToLowerInvariant();
+            var contentType = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                ".bmp" => "image/bmp",
+                ".gif" => "image/gif",
+                _ => null
+            };
+
+            return contentType is null ? Results.BadRequest() : Results.File(trimmed, contentType);
+        });
+
+        app.MapGet("/api/gemini/catalog", () => Results.Ok(new
+        {
+            partnerUrl = GeminiPromptCatalog.PartnerUrl,
+            items = GeminiPromptCatalog.GetAll()
+        }));
+
+        app.MapPost("/api/gemini/render-prompt", (RenderPromptRequest request) =>
+        {
+            var rendered = GeminiPromptCatalog.Render(request.PromptId, request.Project, request.Excerpt);
+            return Results.Ok(new
+            {
+                promptId = request.PromptId,
+                partnerUrl = GeminiPromptCatalog.PartnerUrl,
+                renderedPrompt = rendered
+            });
+        });
+
+        app.MapPost("/api/gemini/open-partner", async (OpenGeminiRequest request, GeminiPartnerService partner, CancellationToken ct) =>
+        {
+            var result = await partner.OpenPartnerAsync(request.Prompt, cancellationToken: ct).ConfigureAwait(false);
+            return Results.Ok(result);
+        });
+
         app.MapGet("/api/projects/{id}/cover-preview", (string id, ProjectStore store) =>
         {
             var project = store.GetProject(id);
@@ -185,6 +232,19 @@ public static class Program
             }
         });
 
+        app.MapPost("/api/kdp/inspect-dom", async (KdpAutomationService automation, CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await automation.InspectKdpDomAsync(cancellationToken: ct).ConfigureAwait(false);
+                return Results.Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, error = ex.Message });
+            }
+        });
+
         app.MapPost("/api/kdp/run-draft", async (BookProject project, KdpAutomationService automation, CancellationToken ct) =>
         {
             // Always enforce StopBeforePublish = true on the local draft-run endpoint.
@@ -205,6 +265,15 @@ public static class Program
                     ok = false,
                     guarded = true,
                     error = ex.Message
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    guarded = false,
+                    error = $"KDP browser automation paused: {ex.Message}"
                 });
             }
         });
@@ -256,4 +325,6 @@ public static class Program
     }
 
     private sealed record PickFileRequest(string Kind);
+    private sealed record RenderPromptRequest(string PromptId, BookProject? Project, string? Excerpt);
+    private sealed record OpenGeminiRequest(string? Prompt);
 }

@@ -21,6 +21,19 @@ public sealed class MainWindow : Form
         BackColor = Color.FromArgb(11, 15, 20);
         ForeColor = Color.FromArgb(238, 242, 246);
 
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                Icon = Icon.ExtractAssociatedIcon(exePath);
+            }
+        }
+        catch
+        {
+            // Keep default window icon if extraction fails.
+        }
+
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,

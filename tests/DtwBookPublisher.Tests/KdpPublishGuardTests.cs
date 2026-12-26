@@ -190,4 +190,30 @@ public sealed class KdpPublishGuardTests
         Assert.Equal(KdpPipelineStage.Draft, parsed!.Stage);
         Assert.Equal("The Lantern at Moor's Edge (Test Draft)", parsed.Metadata.Title);
     }
+
+    [Fact]
+    public void GeminiPromptCatalog_ProvidesWarmupEditorialAndCoverPromptsAndInterpolatesBook()
+    {
+        var catalog = GeminiPromptCatalog.GetAll();
+        Assert.Contains(catalog, item => item.Category == "Warmup");
+        Assert.Contains(catalog, item => item.Category == "Editorial");
+        Assert.Contains(catalog, item => item.Category == "Cover Art");
+
+        var project = new BookProject
+        {
+            Format = "ebook",
+            Metadata = new BookMetadata
+            {
+                Title = "The Lantern at Moor's Edge",
+                AuthorFirstName = "Auntie",
+                AuthorLastName = "DTW",
+                DescriptionHtml = "A mystery by the sea."
+            }
+        };
+
+        var rendered = GeminiPromptCatalog.Render("cover-concept-main", project, "A glowing brass lantern on wet cobblestones.");
+        Assert.Contains("The Lantern at Moor's Edge", rendered, StringComparison.Ordinal);
+        Assert.Contains("Auntie DTW", rendered, StringComparison.Ordinal);
+        Assert.Contains("glowing brass lantern", rendered, StringComparison.Ordinal);
+    }
 }

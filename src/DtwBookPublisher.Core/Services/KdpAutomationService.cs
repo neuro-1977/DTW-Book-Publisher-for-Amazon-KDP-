@@ -144,28 +144,28 @@ public sealed class KdpAutomationService
         Directory.CreateDirectory(profileDir);
 
         using var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
-        await using var context = await playwright.Chromium.LaunchPersistentContextAsync(
-            profileDir,
-            new BrowserTypeLaunchPersistentContextOptions
-            {
-                Headless = false, // Visible so Captain/DTW can verify or clear 2FA/CAPTCHA
-                SlowMo = 150
-            }).ConfigureAwait(false);
+        await using var context = await LaunchPersistentBrowserAsync(playwright, profileDir).ConfigureAwait(false);
 
         var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync().ConfigureAwait(false);
+        await page.BringToFrontAsync().ConfigureAwait(false);
         Log("Navigation", "Navigating to Amazon KDP Bookshelf (token-free canonical URL).");
-        await page.GotoAsync(_selectors.BookshelfUrl).ConfigureAwait(false);
+        await page.GotoAsync(_selectors.BookshelfUrl, new PageGotoOptions
+        {
+            WaitUntil = WaitUntilState.DOMContentLoaded,
+            Timeout = 30000
+        }).ConfigureAwait(false);
 
         // Auth guard: never automate Amazon credentials or 2FA.
         if (page.Url.Contains("ap/signin", StringComparison.OrdinalIgnoreCase) ||
-            page.Url.Contains("ap/mfa", StringComparison.OrdinalIgnoreCase))
+            page.Url.Contains("ap/mfa", StringComparison.OrdinalIgnoreCase) ||
+            page.Url.Contains("ap/cvf", StringComparison.OrdinalIgnoreCase))
         {
-            Log("AuthGuard", "KDP session is not authenticated. Sign in manually in the persistent browser window.", isGuard: true);
+            Log("AuthGuard", "KDP session is not authenticated. Sign in manually in the open browser window, then re-run.", isGuard: true);
             return new KdpRunResult(
                 Succeeded: false,
                 FinalStage: KdpPipelineStage.BlockedAtPublishGuard,
                 StoppedAtSaveAsDraft: false,
-                Summary: "KDP session requires interactive login in the persistent browser profile.",
+                Summary: "KDP requires manual sign-in. Sign in once in the browser window; the persistent profile will remember your session.",
                 Logs: logs);
         }
 
@@ -181,8 +181,16 @@ public sealed class KdpAutomationService
         await ConfigurePricingTabAsync(page, project, Log, cancellationToken).ConfigureAwait(false);
 
         // Safe terminus: Save as Draft
-        await page.Locator(_selectors.SaveAsDraftButton).ClickAsync().ConfigureAwait(false);
-        Log("SaveAsDraft", "Clicked 'Save as Draft' safely.");
+        var saveDraft = page.Locator(_selectors.SaveAsDraftButton).First;
+        if (await saveDraft.IsVisibleAsync().ConfigureAwait(false))
+        {
+            await saveDraft.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
+            Log("SaveAsDraft", "Clicked 'Save as Draft' safely.");
+        }
+        else
+        {
+            Log("SaveAsDraft", "Save as Draft button not yet visible on current KDP view; left browser open for interactive inspection.", isGuard: true);
+        }
 
         // Hard-Stop Guard: NEVER click Publish while StopBeforePublish / DryRun is active.
         if (guard.StopBeforePublish || guard.DryRun || !guard.ExplicitProductionPublishConfirmed)
@@ -207,6 +215,115 @@ public sealed class KdpAutomationService
             Logs: logs);
     }
 
+    /// <summary>
+    /// Opens KDP Bookshelf in the persistent Chrome profile and captures a sanitized list
+    /// of visible interactive DOM controls (stripping all tokens, cookies, and account IDs).
+    /// </summary>
+    public async Task<KdpRunResult> InspectKdpDomAsync(
+        string? userDataDir = null,
+        CancellationToken cancellationToken = default)
+    {
+        var logs = new List<KdpRunLogEntry>();
+        void Log(string stage, string message, bool isGuard = false) =>
+            logs.Add(new KdpRunLogEntry(DateTimeOffset.UtcNow, stage, message, isGuard));
+
+        var profileDir = string.IsNullOrWhiteSpace(userDataDir) ? GetDefaultUserDataDir() : userDataDir;
+        ValidateUserDataDirectory(profileDir);
+        Directory.CreateDirectory(profileDir);
+
+        using var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
+        await using var context = await LaunchPersistentBrowserAsync(playwright, profileDir).ConfigureAwait(false);
+        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync().ConfigureAwait(false);
+        await page.BringToFrontAsync().ConfigureAwait(false);
+
+        await page.GotoAsync(_selectors.BookshelfUrl, new PageGotoOptions
+        {
+            WaitUntil = WaitUntilState.DOMContentLoaded,
+            Timeout = 30000
+        }).ConfigureAwait(false);
+
+        var sanitizedUrl = StripQueryString(page.Url);
+        Log("DomRecon", $"Opened sanitized KDP URL: {sanitizedUrl}");
+
+        if (sanitizedUrl.Contains("ap/signin", StringComparison.OrdinalIgnoreCase) ||
+            sanitizedUrl.Contains("ap/mfa", StringComparison.OrdinalIgnoreCase))
+        {
+            Log("AuthGuard", "KDP sign-in screen detected. Sign in manually inside Chrome so the persistent profile saves your session.", isGuard: true);
+            return new KdpRunResult(
+                Succeeded: false,
+                FinalStage: KdpPipelineStage.BlockedAtPublishGuard,
+                StoppedAtSaveAsDraft: false,
+                Summary: "KDP requires sign-in before DOM recon can inspect Bookshelf controls.",
+                Logs: logs);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var controls = await page.EvaluateAsync<string[]>(
+            """
+            () => {
+              const els = Array.from(document.querySelectorAll('button, a[role="button"], input, select, textarea'));
+              return els.slice(0, 40).map(el => {
+                const tag = el.tagName.toLowerCase();
+                const id = el.id ? '#' + el.id : '';
+                const name = el.getAttribute('name') ? `[name="${el.getAttribute('name')}"]` : '';
+                const type = el.getAttribute('type') ? `[type="${el.getAttribute('type')}"]` : '';
+                const label = (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+                return `${tag}${id}${name}${type} :: ${label}`;
+              });
+            }
+            """).ConfigureAwait(false);
+
+        foreach (var ctrl in controls)
+        {
+            Log("DomRecon", ctrl);
+        }
+
+        return new KdpRunResult(
+            Succeeded: true,
+            FinalStage: KdpPipelineStage.Draft,
+            StoppedAtSaveAsDraft: true,
+            Summary: $"Captured {controls.Length} sanitized KDP interactive control(s) from {sanitizedUrl}.",
+            Logs: logs);
+    }
+
+    private static string StripQueryString(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return $"{uri.Scheme}://{uri.Host}{uri.AbsolutePath}";
+        }
+        var q = url.IndexOf('?', StringComparison.Ordinal);
+        return q >= 0 ? url[..q] : url;
+    }
+
+    private static async Task<IBrowserContext> LaunchPersistentBrowserAsync(IPlaywright playwright, string profileDir)
+    {
+        try
+        {
+            return await playwright.Chromium.LaunchPersistentContextAsync(
+                profileDir,
+                new BrowserTypeLaunchPersistentContextOptions
+                {
+                    Headless = false,
+                    Channel = "chrome",
+                    SlowMo = 150,
+                    ViewportSize = ViewportSize.NoViewport
+                }).ConfigureAwait(false);
+        }
+        catch
+        {
+            return await playwright.Chromium.LaunchPersistentContextAsync(
+                profileDir,
+                new BrowserTypeLaunchPersistentContextOptions
+                {
+                    Headless = false,
+                    SlowMo = 150,
+                    ViewportSize = ViewportSize.NoViewport
+                }).ConfigureAwait(false);
+        }
+    }
+
     private async Task FillDetailsTabAsync(
         IPage page,
         BookProject project,
@@ -218,18 +335,18 @@ public sealed class KdpAutomationService
             ? _selectors.CreatePaperbackAction
             : _selectors.CreateEbookAction;
 
-        await page.Locator(_selectors.CreateTitleButton).ClickAsync().ConfigureAwait(false);
-        await page.Locator(createSelector).ClickAsync().ConfigureAwait(false);
-        await page.Locator(_selectors.BookTitleInput).FillAsync(project.Metadata.Title).ConfigureAwait(false);
+        await page.Locator(_selectors.CreateTitleButton).First.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
+        await page.Locator(createSelector).First.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
+        await page.Locator(_selectors.BookTitleInput).First.FillAsync(project.Metadata.Title).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(project.Metadata.Subtitle))
         {
-            await page.Locator(_selectors.BookSubtitleInput).FillAsync(project.Metadata.Subtitle).ConfigureAwait(false);
+            await page.Locator(_selectors.BookSubtitleInput).First.FillAsync(project.Metadata.Subtitle).ConfigureAwait(false);
         }
 
-        await page.Locator(_selectors.AuthorFirstNameInput).FillAsync(project.Metadata.AuthorFirstName).ConfigureAwait(false);
-        await page.Locator(_selectors.AuthorLastNameInput).FillAsync(project.Metadata.AuthorLastName).ConfigureAwait(false);
-        await page.Locator(_selectors.SaveAndContinueTab1Button).ClickAsync().ConfigureAwait(false);
+        await page.Locator(_selectors.AuthorFirstNameInput).First.FillAsync(project.Metadata.AuthorFirstName).ConfigureAwait(false);
+        await page.Locator(_selectors.AuthorLastNameInput).First.FillAsync(project.Metadata.AuthorLastName).ConfigureAwait(false);
+        await page.Locator(_selectors.SaveAndContinueTab1Button).First.ClickAsync(new LocatorClickOptions { Timeout = 15000 }).ConfigureAwait(false);
         log("Tab1Details", "Filled Tab 1 book details and saved.", false);
     }
 

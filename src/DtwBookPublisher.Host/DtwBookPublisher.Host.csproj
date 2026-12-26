@@ -4,7 +4,8 @@
     <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>DtwBookPublisher</AssemblyName>
-    <Version>0.1.0</Version>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Version>0.1.2</Version>
     <Product>DTW Book Publisher</Product>
     <Company>MostlyArmless</Company>
     <ImplicitUsings>enable</ImplicitUsings>
