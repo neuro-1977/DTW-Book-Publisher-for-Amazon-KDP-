@@ -20,7 +20,8 @@ public sealed record ManuscriptAnalysisResult(
     IReadOnlyList<DetectedSection> Sections,
     IReadOnlyList<BlurbOption> BlurbOptions,
     IReadOnlyList<string> SuggestedKeywords,
-    IReadOnlyList<string> CandidateNames);
+    IReadOnlyList<string> CandidateNames,
+    IReadOnlyList<StoryBibleEntry> SuggestedContinuityEntries);
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -52,6 +53,7 @@ public static partial class ManuscriptAnalyzerService
         var sections = DetectSections(text);
         var keywords = ExtractSuggestedKeywords(text, project);
         var candidateNames = ExtractCandidateProperNouns(text);
+        var continuityEntries = BuildContinuityEntries(text, candidateNames);
         var blurbOptions = BuildBlurbOptions(text, project, candidateNames);
 
         return new ManuscriptAnalysisResult(
@@ -60,7 +62,8 @@ public static partial class ManuscriptAnalyzerService
             Sections: sections,
             BlurbOptions: blurbOptions,
             SuggestedKeywords: keywords,
-            CandidateNames: candidateNames);
+            CandidateNames: candidateNames,
+            SuggestedContinuityEntries: continuityEntries);
     }
 
     private static List<DetectedSection> DetectSections(string text)
@@ -114,11 +117,18 @@ public static partial class ManuscriptAnalyzerService
 
     private static List<string> ExtractCandidateProperNouns(string text)
     {
+        var noise = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+            "January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December", "English", "Kindle", "Amazon"
+        };
+
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (Match match in ProperNounRegex().Matches(text))
         {
             var name = match.Value.Trim();
-            if (name.Length < 3 || StopWords.Contains(name)) continue;
+            if (name.Length < 3 || StopWords.Contains(name) || noise.Contains(name)) continue;
             counts[name] = counts.TryGetValue(name, out var c) ? c + 1 : 1;
         }
 
@@ -127,8 +137,53 @@ public static partial class ManuscriptAnalyzerService
             .OrderByDescending(kv => kv.Value)
             .ThenBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => kv.Key)
-            .Take(8)
+            .Take(12)
             .ToList();
+    }
+
+    private static List<StoryBibleEntry> BuildContinuityEntries(string text, IReadOnlyList<string> names)
+    {
+        var locationHints = new[]
+        {
+            "harbour", "harbor", "skyplex", "station", "market", "library", "vault", "tower",
+            "village", "cove", "street", "road", "manor", "house", "hall", "bridge", "island",
+            "bay", "port", "deck", "city", "town", "quay", "inn", "abbey", "castle"
+        };
+
+        var sentences = text
+            .Split(['.', '!', '?'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Replace('\n', ' ').Trim())
+            .Where(s => s.Length >= 20)
+            .ToList();
+
+        var entries = new List<StoryBibleEntry>();
+        foreach (var name in names)
+        {
+            var lowerName = name.ToLowerInvariant();
+            var isLocation = locationHints.Any(h => lowerName.Contains(h, StringComparison.Ordinal));
+            var mentions = Regex.Matches(text, $@"\b{Regex.Escape(name)}\b").Count;
+            var firstSentence = sentences.FirstOrDefault(s => s.Contains(name, StringComparison.Ordinal)) ?? string.Empty;
+            if (firstSentence.Length > 170)
+            {
+                firstSentence = firstSentence[..167].TrimEnd() + "...";
+            }
+
+            entries.Add(new StoryBibleEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                Kind = isLocation ? "Location" : "Character",
+                Name = name,
+                Role = isLocation
+                    ? $"Setting ({mentions} mention{(mentions == 1 ? "" : "s")})"
+                    : $"Cast ({mentions} mention{(mentions == 1 ? "" : "s")})",
+                Disposition = string.Empty,
+                Notes = string.IsNullOrWhiteSpace(firstSentence)
+                    ? "Auto-detected from manuscript."
+                    : $"First context: \"{firstSentence}.\""
+            });
+        }
+
+        return entries;
     }
 
     private static List<BlurbOption> BuildBlurbOptions(string text, BookProject? project, IReadOnlyList<string> names)

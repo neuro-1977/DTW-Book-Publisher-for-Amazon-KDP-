@@ -234,7 +234,7 @@ Requirements:
                 (string.IsNullOrWhiteSpace(e.Disposition) ? "" : $" — {e.Disposition.Trim()}") +
                 (string.IsNullOrWhiteSpace(e.Notes) ? "" : $": {e.Notes.Trim()}"));
         var joined = string.Join("\n", lines);
-        return string.IsNullOrWhiteSpace(joined) ? string.Empty : $"STORY BIBLE (Canonical Continuity Reference):\n{joined}";
+        return string.IsNullOrWhiteSpace(joined) ? string.Empty : $"CAST & CONTINUITY (Backstory Reference):\n{joined}";
     }
 
     /// <summary>
@@ -320,7 +320,7 @@ FINAL PRE-SUBMISSION EDITORIAL PASS — "{title}" by {authorLine}
 
 Before I upload this book as a draft to Amazon KDP, please perform a final editorial check (advisory only — keep my personal voice intact):
 1. Does the KDP blurb accurately match the tone and promise of the opening? Suggest any quick polish.
-2. Are there any continuity, naming, or pacing issues between the opening, closing, and Story Bible?
+2. Are there any continuity, naming, or pacing issues between the opening, closing, and Cast & Continuity notes?
 3. Are the 7 keywords and format/pricing ready for Amazon KDP?
 4. Give me a clear GO / POLISH FIRST verdict with at most 5 concrete bullet points.
 

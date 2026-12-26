@@ -395,4 +395,22 @@ public sealed class KdpPublishGuardTests
         Assert.DoesNotContain("Bookshelf Page", cleaned, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("The slipstream did not look like a tunnel anymore", cleaned, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void KdpSalesService_ParsesDashboardTextAndCsvReports()
+    {
+        const string dashboard = "KDP Reports\nUnits Ordered\n142\nKENP Read\n12,450\nEstimated Royalties\n£298.45";
+        var liveSnap = KdpSalesService.ParseDashboardText(dashboard);
+        Assert.Equal(142, liveSnap.TotalUnitsOrdered);
+        Assert.Equal(12450, liveSnap.TotalKenpRead);
+        Assert.Equal(298.45m, liveSnap.TotalEstimatedRoyalty);
+        Assert.Equal("£", liveSnap.Currency);
+
+        const string csv = "Title,Net Units Sold,KENP Read,Currency,Royalty\nThe Price of Knowing,34,4200,GBP,71.40\nThe Lantern at Moor's Edge,18,1500,GBP,37.80";
+        var csvSnap = KdpSalesService.ParseCsv(csv, "kdp-report.csv");
+        Assert.Equal(52, csvSnap.TotalUnitsOrdered);
+        Assert.Equal(5700, csvSnap.TotalKenpRead);
+        Assert.Equal(109.20m, csvSnap.TotalEstimatedRoyalty);
+        Assert.Equal(2, csvSnap.Titles.Count);
+    }
 }

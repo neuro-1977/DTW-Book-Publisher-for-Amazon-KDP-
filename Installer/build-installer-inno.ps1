@@ -100,6 +100,14 @@ $PublishedExe = Join-Path $StagingAppDir "DtwBookPublisher.exe"
 $PublishedIndex = Join-Path $StagingAppDir "wwwroot\index.html"
 if (-not (Test-Path -LiteralPath $PublishedExe)) { throw "Published executable missing: $PublishedExe" }
 if (-not (Test-Path -LiteralPath $PublishedIndex)) { throw "Published UI bundle missing: $PublishedIndex" }
+
+# Copy bundled DTW Browser Bridge Chrome extension beside the app executable (visible, never hidden)
+$ExtensionSrc = Join-Path $RepoRoot "extension"
+$ExtensionDst = Join-Path $StagingAppDir "extension"
+if (Test-Path -LiteralPath $ExtensionSrc) {
+    New-Item -ItemType Directory -Path $ExtensionDst -Force | Out-Null
+    Copy-Item -Path (Join-Path $ExtensionSrc "*") -Destination $ExtensionDst -Recurse -Force
+}
 Write-StepTiming "dotnet publish win-x64"
 
 # 4. Compile Inno Setup installer

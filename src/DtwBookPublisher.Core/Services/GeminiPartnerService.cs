@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DtwBookPublisher.Core.Models;
-using Microsoft.Playwright;
 
 namespace DtwBookPublisher.Core.Services;
 
@@ -39,11 +38,11 @@ public sealed record GeminiAutofillProposal(
 /// </summary>
 public sealed partial class GeminiPartnerService
 {
-    private readonly PersistentBrowserSession _browserSession;
+    private readonly BrowserExtensionBridgeService? _extensionBridge;
 
-    public GeminiPartnerService(PersistentBrowserSession browserSession)
+    public GeminiPartnerService(BrowserExtensionBridgeService? extensionBridge = null)
     {
-        _browserSession = browserSession;
+        _extensionBridge = extensionBridge;
     }
 
     public async Task<GeminiLaunchResult> OpenPartnerAsync(
@@ -51,40 +50,34 @@ public sealed partial class GeminiPartnerService
         string? userDataDir = null,
         CancellationToken cancellationToken = default)
     {
-        try
+        // Tier 1: Always prefer the user's ALREADY-LOGGED-IN Chrome via DTW Browser Bridge
+        if (_extensionBridge is { IsConnected: true })
         {
-            var page = await _browserSession.GetOrOpenTabAsync(
-                "https://gemini.google.com",
-                GeminiPromptCatalog.PartnerUrl,
-                userDataDir,
-                cancellationToken).ConfigureAwait(false);
-
-            var prefilled = false;
-            if (!string.IsNullOrWhiteSpace(promptText))
+            var extRes = await _extensionBridge.ExecuteJobAsync(
+                "gemini-prefill",
+                promptText ?? string.Empty,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (extRes.Ok)
             {
-                prefilled = await TryFillComposerAsync(page, promptText).ConfigureAwait(false);
+                return new GeminiLaunchResult(
+                    true,
+                    extRes.Prefilled,
+                    GeminiPromptCatalog.PartnerUrl,
+                    "Prefilled prompt directly inside your already-logged-in Chrome Gemini tab.");
             }
-
-            var message = prefilled
-                ? "Opened Gemini partner (https://gemini.google.com/) and prefilled your prompt in the composer."
-                : "Opened Gemini partner (https://gemini.google.com/). Sign in if prompted, then paste your prompt (copied to clipboard).";
-
-            return new GeminiLaunchResult(true, prefilled, page.Url, message);
         }
-        catch (Exception ex)
-        {
-            return new GeminiLaunchResult(
-                false,
-                false,
-                GeminiPromptCatalog.PartnerUrl,
-                $"Could not launch Chromium partner window ({ex.Message}). Prompt is copied to clipboard — open https://gemini.google.com/ directly.");
-        }
+
+        return new GeminiLaunchResult(
+            false,
+            false,
+            GeminiPromptCatalog.PartnerUrl,
+            "Your Chrome browser is not connected yet. Click 'Connect My Chrome' in the top bar (1-time setup) so DTW uses your already-logged-in Chrome without opening a separate window.");
     }
 
     /// <summary>
-    /// Sends the attached manuscript excerpts to Gemini, submits automatically, captures Gemini's live reply
-    /// from the browser DOM, and parses structured book metadata + 3 selectable blurbs + Story Bible entries.
-    /// Falls back cleanly to local deterministic analysis if Gemini is signed out or times out.
+    /// Sends the attached manuscript excerpts to Gemini inside the user's ALREADY-LOGGED-IN Chrome
+    /// (via DTW Browser Bridge), captures Gemini's live reply, and parses structured book metadata.
+    /// Never opens a separate unauthenticated Chrome window; falls back cleanly to local analysis.
     /// </summary>
     public async Task<GeminiAutofillProposal> AskAndCaptureAutofillAsync(
         BookProject project,
@@ -95,57 +88,30 @@ public sealed partial class GeminiPartnerService
         var localFallback = ManuscriptAnalyzerService.Analyze(manuscriptText, project);
         var prompt = BuildStructuredAutofillPrompt(project, manuscriptText);
 
-        try
+        if (_extensionBridge is { IsConnected: true })
         {
-            var page = await _browserSession.GetOrOpenTabAsync(
-                "https://gemini.google.com",
-                GeminiPromptCatalog.PartnerUrl,
-                userDataDir,
-                cancellationToken).ConfigureAwait(false);
+            var extRes = await _extensionBridge.ExecuteJobAsync(
+                "gemini-ask",
+                prompt,
+                timeout: TimeSpan.FromSeconds(85),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            var responsesLocator = page.Locator("message-content, .model-response-text, model-response");
-            var priorCount = await responsesLocator.CountAsync().ConfigureAwait(false);
-
-            var filled = await TryFillComposerAsync(page, prompt).ConfigureAwait(false);
-            if (!filled)
+            if (extRes.Ok && !string.IsNullOrWhiteSpace(extRes.Reply))
             {
-                return BuildFallbackProposal(
-                    project,
-                    localFallback,
-                    "Gemini composer was not ready (sign into Gemini once if needed). Loaded instant local manuscript suggestions instead.");
+                return ParseAutofillProposal(extRes.Reply, project, localFallback);
             }
 
-            // Submit the prompt to Gemini
-            var sendBtn = page.Locator("button[aria-label*='Send' i], button[data-testid='send-button'], button.send-button").First;
-            if (await sendBtn.IsVisibleAsync().ConfigureAwait(false))
-            {
-                await sendBtn.ClickAsync(new LocatorClickOptions { Timeout = 5000 }).ConfigureAwait(false);
-            }
-            else
-            {
-                await page.Keyboard.PressAsync("Enter").ConfigureAwait(false);
-            }
-
-            // Capture Gemini's response once it appears and stabilizes (bounded 75s timeout)
-            var capturedText = await WaitForStableGeminiReplyAsync(page, responsesLocator, priorCount, cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(capturedText))
-            {
-                return BuildFallbackProposal(
-                    project,
-                    localFallback,
-                    "Sent prompt to Gemini, but reply did not finish within timeout. Loaded instant local manuscript suggestions instead.");
-            }
-
-            var parsed = ParseAutofillProposal(capturedText, project, localFallback);
-            return parsed;
-        }
-        catch (Exception ex)
-        {
             return BuildFallbackProposal(
                 project,
                 localFallback,
-                $"Gemini browser capture fell back to local analysis ({ex.Message}).");
+                $"Chrome Gemini capture returned: {extRes.Error}. Loaded instant local manuscript suggestions instead.");
         }
+
+        // Never spawn a separate unauthenticated Chrome window unexpectedly.
+        return BuildFallbackProposal(
+            project,
+            localFallback,
+            "Loaded instant local suggestions from your manuscript. Click 'Connect My Chrome' in the top bar to capture live Gemini replies directly from your already-logged-in Chrome.");
     }
 
     public static string GetDefaultCoversDirectory()
@@ -170,146 +136,50 @@ public sealed partial class GeminiPartnerService
         KdpAutomationService.ValidateUserDataDirectory(coversDir);
         Directory.CreateDirectory(coversDir);
 
-        try
+        // Tier 1: Capture directly inside the user's already-logged-in Chrome via DTW Browser Bridge
+        if (_extensionBridge is { IsConnected: true })
         {
-            var page = await _browserSession.GetOrOpenTabAsync(
-                "https://gemini.google.com",
-                GeminiPromptCatalog.PartnerUrl,
-                userDataDir,
-                cancellationToken).ConfigureAwait(false);
+            var action = captureExistingOnly ? "gemini-capture-existing-cover" : "gemini-generate-cover";
+            var extRes = await _extensionBridge.ExecuteJobAsync(
+                action,
+                coverPrompt ?? string.Empty,
+                timeout: TimeSpan.FromSeconds(captureExistingOnly ? 15 : 95),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            var priorImgCount = await CountGeneratedImagesAsync(page).ConfigureAwait(false);
-
-            if (!captureExistingOnly && !string.IsNullOrWhiteSpace(coverPrompt))
-            {
-                var filled = await TryFillComposerAsync(page, coverPrompt).ConfigureAwait(false);
-                if (!filled)
-                {
-                    return new GeminiCoverCaptureResult(
-                        false,
-                        string.Empty,
-                        0,
-                        "Gemini composer was not ready — sign into Google in the open Gemini tab, then retry.");
-                }
-
-                var sendBtn = page.Locator("button[aria-label*='Send' i], button[data-testid='send-button'], button.send-button").First;
-                if (await sendBtn.IsVisibleAsync().ConfigureAwait(false))
-                {
-                    await sendBtn.ClickAsync(new LocatorClickOptions { Timeout = 5000 }).ConfigureAwait(false);
-                }
-                else
-                {
-                    await page.Keyboard.PressAsync("Enter").ConfigureAwait(false);
-                }
-            }
-
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(captureExistingOnly ? 5 : 90);
-            string? dataUrl = null;
-
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var currentCount = await CountGeneratedImagesAsync(page).ConfigureAwait(false);
-                if (captureExistingOnly ? currentCount > 0 : currentCount > priorImgCount)
-                {
-                    dataUrl = await ExtractLatestGeneratedImageDataUrlAsync(page).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(dataUrl))
-                    {
-                        break;
-                    }
-                }
-                await Task.Delay(1000, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (string.IsNullOrWhiteSpace(dataUrl))
+            if (!extRes.Ok || string.IsNullOrWhiteSpace(extRes.DataUrl))
             {
                 return new GeminiCoverCaptureResult(
                     false,
                     string.Empty,
                     0,
-                    captureExistingOnly
-                        ? "No generated image found in the open Gemini tab yet. Generate an image first, then click Capture."
-                        : "Sent cover prompt to Gemini, but no generated image finished within 90s. Once it appears, click 'Capture Latest Image from Gemini'.");
+                    string.IsNullOrWhiteSpace(extRes.Error)
+                        ? "Could not capture cover image from your Chrome Gemini tab."
+                        : extRes.Error);
             }
 
-            var (bytes, ext) = DecodeDataUrl(dataUrl);
-            if (bytes.Length < 1024)
+            var (extBytes, imgExt) = DecodeDataUrl(extRes.DataUrl);
+            if (extBytes.Length < 1024)
             {
-                return new GeminiCoverCaptureResult(false, string.Empty, 0, "Captured image was too small or incomplete.");
+                return new GeminiCoverCaptureResult(false, string.Empty, 0, "Captured image was incomplete.");
             }
 
-            var safeId = Guid.TryParse(project.ProjectId, out var parsed) ? parsed.ToString("N")[..8] : "book";
-            var fileName = $"cover-{safeId}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.{ext}";
-            var outPath = Path.Combine(coversDir, fileName);
-            await File.WriteAllBytesAsync(outPath, bytes, cancellationToken).ConfigureAwait(false);
+            var sid = Guid.TryParse(project.ProjectId, out var pid) ? pid.ToString("N")[..8] : "book";
+            var fname = $"cover-{sid}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.{imgExt}";
+            var dest = Path.Combine(coversDir, fname);
+            await File.WriteAllBytesAsync(dest, extBytes, cancellationToken).ConfigureAwait(false);
 
             return new GeminiCoverCaptureResult(
                 true,
-                outPath,
-                bytes.Length,
-                $"Captured cover image from Gemini ({Math.Max(1, bytes.Length / 1024)} KB) and attached automatically.");
+                dest,
+                extBytes.Length,
+                $"Captured cover image from your Chrome Gemini tab ({Math.Max(1, extBytes.Length / 1024)} KB) and attached automatically.");
         }
-        catch (Exception ex)
-        {
-            return new GeminiCoverCaptureResult(false, string.Empty, 0, $"Cover capture failed: {ex.Message}");
-        }
-    }
 
-    private static async Task<int> CountGeneratedImagesAsync(IPage page)
-    {
-        return await page.EvaluateAsync<int>(
-            """
-            () => {
-              const imgs = Array.from(document.querySelectorAll('message-content img, model-response img, .model-response-text img, img'));
-              return imgs.filter(img => {
-                const src = img.currentSrc || img.src || '';
-                const bigEnough = (img.naturalWidth >= 256 && img.naturalHeight >= 256);
-                const validSrc = src.includes('googleusercontent') || src.startsWith('blob:') || src.startsWith('data:image');
-                return bigEnough && validSrc && img.complete;
-              }).length;
-            }
-            """).ConfigureAwait(false);
-    }
-
-    private static async Task<string?> ExtractLatestGeneratedImageDataUrlAsync(IPage page)
-    {
-        return await page.EvaluateAsync<string?>(
-            """
-            async () => {
-              const imgs = Array.from(document.querySelectorAll('message-content img, model-response img, .model-response-text img, img'))
-                .filter(img => {
-                  const src = img.currentSrc || img.src || '';
-                  const bigEnough = (img.naturalWidth >= 256 && img.naturalHeight >= 256);
-                  const validSrc = src.includes('googleusercontent') || src.startsWith('blob:') || src.startsWith('data:image');
-                  return bigEnough && validSrc && img.complete;
-                });
-              if (imgs.length === 0) return null;
-              const img = imgs[imgs.length - 1];
-              const src = img.currentSrc || img.src || '';
-              if (src.startsWith('data:image')) return src;
-              try {
-                const res = await fetch(src, { credentials: 'include' });
-                if (res.ok) {
-                  const blob = await res.blob();
-                  return await new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-                    reader.readAsDataURL(blob);
-                  });
-                }
-              } catch {}
-              try {
-                const canvas = document.createElement('canvas');
-                canvas.width = img.naturalWidth;
-                canvas.height = img.naturalHeight;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0);
-                return canvas.toDataURL('image/png');
-              } catch {
-                return null;
-              }
-            }
-            """).ConfigureAwait(false);
+        return new GeminiCoverCaptureResult(
+            false,
+            string.Empty,
+            0,
+            "Your Chrome browser is not connected yet. Click 'Connect My Chrome' in the top bar so DTW captures covers from your already-logged-in Chrome.");
     }
 
     private static (byte[] Bytes, string Ext) DecodeDataUrl(string dataUrl)
@@ -456,7 +326,7 @@ MANUSCRIPT EXCERPTS:
             return new GeminiAutofillProposal(
                 Succeeded: true,
                 CapturedFromGemini: true,
-                Message: $"Captured Gemini suggestions ({blurbs.Count} blurb options, {keywords.Count} keywords, {categories.Count} categories, {bible.Count} Story Bible entries). Pick, edit & apply below.",
+                Message: $"Captured Gemini suggestions ({blurbs.Count} blurb options, {keywords.Count} keywords, {categories.Count} categories, {bible.Count} Cast & Continuity entries). Pick, edit & apply below.",
                 SuggestedTitle: title,
                 SuggestedSubtitle: subtitle,
                 SuggestedAuthorFirstName: first,
@@ -532,79 +402,7 @@ MANUSCRIPT EXCERPTS:
             RawResponse: raw);
 
     private static List<StoryBibleEntry> BuildFallbackBibleEntries(ManuscriptAnalysisResult local) =>
-        local.CandidateNames.Select(n => new StoryBibleEntry
-        {
-            Id = Guid.NewGuid().ToString(),
-            Kind = "Character",
-            Name = n,
-            Role = "Detected from manuscript"
-        }).ToList();
-
-    private static async Task<bool> TryFillComposerAsync(IPage page, string promptText)
-    {
-        var composer = page.Locator("rich-textarea div[contenteditable='true'], div[contenteditable='true'][role='textbox'], textarea").First;
-        try
-        {
-            await composer.WaitForAsync(new LocatorWaitForOptions { Timeout = 7000 }).ConfigureAwait(false);
-            await composer.ClickAsync().ConfigureAwait(false);
-            await composer.FillAsync(promptText).ConfigureAwait(false);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task<string> WaitForStableGeminiReplyAsync(
-        IPage page,
-        ILocator responsesLocator,
-        int priorCount,
-        CancellationToken ct)
-    {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(75);
-        var lastText = string.Empty;
-        var stableSince = DateTimeOffset.MinValue;
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(700, ct).ConfigureAwait(false);
-
-            var count = await responsesLocator.CountAsync().ConfigureAwait(false);
-            if (count <= priorCount) continue;
-
-            var latest = await responsesLocator.Last.InnerTextAsync().ConfigureAwait(false);
-            latest = (latest ?? string.Empty).Trim();
-            if (latest.Length < 40) continue;
-
-            var stopVisible = false;
-            try
-            {
-                stopVisible = await page.Locator("button[aria-label*='Stop' i]").First.IsVisibleAsync().ConfigureAwait(false);
-            }
-            catch { }
-
-            if (string.Equals(latest, lastText, StringComparison.Ordinal) && !stopVisible)
-            {
-                if (stableSince == DateTimeOffset.MinValue)
-                {
-                    stableSince = DateTimeOffset.UtcNow;
-                }
-                else if (DateTimeOffset.UtcNow - stableSince >= TimeSpan.FromSeconds(2.2))
-                {
-                    return latest;
-                }
-            }
-            else
-            {
-                lastText = latest;
-                stableSince = DateTimeOffset.MinValue;
-            }
-        }
-
-        return lastText;
-    }
+        local.SuggestedContinuityEntries.ToList();
 
     [GeneratedRegex(@"```(?:json)?\s*(\{[\s\S]*?\})\s*```", RegexOptions.IgnoreCase)]
     private static partial Regex JsonFenceRegex();

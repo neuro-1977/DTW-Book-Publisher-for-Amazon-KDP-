@@ -80,6 +80,7 @@ interface ManuscriptAnalysisResult {
   blurbOptions: BlurbOption[];
   suggestedKeywords: string[];
   candidateNames: string[];
+  suggestedContinuityEntries: StoryBibleEntry[];
 }
 
 interface GeminiAutofillProposal {
@@ -95,6 +96,33 @@ interface GeminiAutofillProposal {
   suggestedCategories: string[];
   storyBibleEntries: StoryBibleEntry[];
   rawResponse: string;
+}
+
+interface ExtensionStatus {
+  connected: boolean;
+  extensionVersion: string;
+  extensionFolder: string;
+  tabCount: number;
+}
+
+interface KdpTitleSalesRow {
+  title: string;
+  unitsOrdered: number;
+  kenpRead: number;
+  estimatedRoyalty: number;
+  currency: string;
+}
+
+interface KdpSalesSnapshot {
+  snapshotId: string;
+  capturedAtUtc: string;
+  source: string;
+  totalUnitsOrdered: number;
+  totalKenpRead: number;
+  totalEstimatedRoyalty: number;
+  currency: string;
+  summary: string;
+  titles: KdpTitleSalesRow[];
 }
 
 interface GuardStatus {
@@ -245,6 +273,13 @@ export default function App() {
   const [editedProposalKeywords, setEditedProposalKeywords] = useState<string>('');
   const [editedProposalCategories, setEditedProposalCategories] = useState<string>('');
   const [selectedBibleIds, setSelectedBibleIds] = useState<Record<string, boolean>>({});
+  const [extStatus, setExtStatus] = useState<ExtensionStatus>({
+    connected: false,
+    extensionVersion: '',
+    extensionFolder: '',
+    tabCount: 0,
+  });
+  const [latestSales, setLatestSales] = useState<KdpSalesSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -262,10 +297,12 @@ export default function App() {
 
   async function refreshAll(autoSelectFirst = false) {
     try {
-      const [guardRes, projRes, catRes] = await Promise.all([
+      const [guardRes, projRes, catRes, extRes, salesRes] = await Promise.all([
         fetch('/api/kdp/guard-status'),
         fetch('/api/projects'),
         fetch('/api/gemini/catalog'),
+        fetch('/api/extension/status'),
+        fetch('/api/kdp/sales'),
       ]);
       if (guardRes.ok) {
         setGuard(await guardRes.json());
@@ -283,6 +320,15 @@ export default function App() {
           setCatalog(catData.items);
         }
       }
+      if (extRes.ok) {
+        setExtStatus(await extRes.json());
+      }
+      if (salesRes.ok) {
+        const salesData = await salesRes.json();
+        if (salesData.latest) {
+          setLatestSales(salesData.latest);
+        }
+      }
     } catch {
       setNotice({
         text: 'Local C# host not detected yet — running in UI preview mode.',
@@ -293,6 +339,15 @@ export default function App() {
 
   useEffect(() => {
     void refreshAll(true);
+    const timer = setInterval(() => {
+      fetch('/api/extension/status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d) setExtStatus(d);
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
   }, []);
 
   function openProject(project: BookProject) {
@@ -380,9 +435,25 @@ export default function App() {
         setActiveSectionIdx((prev) =>
           prev !== null && prev < result.sections.length ? prev : result.sections.length > 0 ? 0 : null
         );
+
+        // Auto-fill detected Cast & Continuity entries without duplicating existing ones
+        const incoming = result.suggestedContinuityEntries ?? [];
+        if (incoming.length > 0) {
+          setDraft((current) => {
+            if (!current) return current;
+            const existingNames = new Set((current.storyBible ?? []).map((e) => e.name.toLowerCase()));
+            const toAdd = incoming.filter((e) => !existingNames.has(e.name.toLowerCase()));
+            if (toAdd.length === 0) return current;
+            return {
+              ...current,
+              storyBible: [...(current.storyBible ?? []), ...toAdd],
+            };
+          });
+        }
+
         if (!silent) {
           setNotice({
-            text: `Analyzed ${result.wordCount.toLocaleString()} words (${result.sections.length} chapter(s) detected, ${result.blurbOptions.length} blurb options ready).`,
+            text: `Analyzed ${result.wordCount.toLocaleString()} words (${result.sections.length} chapter(s), ${incoming.length} Cast & Continuity entries auto-filled, ${result.blurbOptions.length} blurb options ready).`,
           });
         }
       }
@@ -536,7 +607,7 @@ export default function App() {
 
     setBusy(true);
     setNotice({
-      text: 'Asking Gemini to read your manuscript and capture structured suggestions (blurb options, keywords, categories & Story Bible)...',
+      text: 'Asking Gemini to read your manuscript and capture structured suggestions (blurb options, keywords, categories & Cast & Continuity)...',
     });
     try {
       const res = await fetch('/api/gemini/autofill-from-manuscript', {
@@ -624,7 +695,7 @@ export default function App() {
     }).catch(() => {});
     await refreshAll();
     setNotice({
-      text: 'Applied your selected & edited Gemini suggestions to Details and Story Bible — saved locally.',
+      text: 'Applied your selected & edited Gemini suggestions to Details and Cast & Continuity — saved locally.',
     });
   }
 
@@ -671,6 +742,77 @@ export default function App() {
       }
     } catch {
       setNotice({ text: 'Could not reach Gemini Cover Capture service.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConnectChromeHelper() {
+    try {
+      const res = await fetch('/api/extension/install-helper', { method: 'POST' });
+      const data = await res.json();
+      if (data.extensionFolder && navigator.clipboard) {
+        await navigator.clipboard.writeText(data.extensionFolder).catch(() => {});
+      }
+      setNotice({
+        text: data.message || 'Opened chrome://extensions in Chrome — Load unpacked from the copied folder path.',
+      });
+    } catch {
+      setNotice({ text: 'Could not launch Chrome extension helper.', isError: true });
+    }
+  }
+
+  async function handleCaptureKdpSales() {
+    setBusy(true);
+    setNotice({ text: 'Capturing live KDP sales & royalty figures from your logged-in Chrome KDP Reports tab...' });
+    try {
+      const res = await fetch('/api/kdp/sales/capture', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || 'Could not capture KDP sales.', isError: true });
+        return;
+      }
+      setLatestSales(data.snapshot);
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'KdpSales',
+          message: data.snapshot.summary,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({ text: data.snapshot.summary });
+    } catch {
+      setNotice({ text: 'Could not reach KDP Sales capture endpoint.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleImportKdpSalesCsv() {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/kdp/sales/import-csv', { method: 'POST' });
+      const data = await res.json();
+      if (data.cancelled) return;
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || 'Could not import KDP CSV.', isError: true });
+        return;
+      }
+      setLatestSales(data.snapshot);
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'KdpSalesCsv',
+          message: data.snapshot.summary,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({ text: data.snapshot.summary });
+    } catch {
+      setNotice({ text: 'Could not reach KDP CSV import endpoint.', isError: true });
     } finally {
       setBusy(false);
     }
@@ -1171,11 +1313,23 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
+          {extStatus.connected ? (
+            <span className="pill ok" title={`DTW Browser Bridge v${extStatus.extensionVersion} connected`}>
+              CHROME CONNECTED
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="pill amber"
+              style={{ cursor: 'pointer' }}
+              title="1-click setup to use your already-logged-in Chrome window"
+              onClick={() => void handleConnectChromeHelper()}
+            >
+              CONNECT MY CHROME
+            </button>
+          )}
           <span className="pill amber">
             HARD STOP: {guard.safeTerminus.toUpperCase()}
-          </span>
-          <span className="pill ok">
-            {guard.phase1DomVerified ? 'KDP ENGINE READY' : 'RECON PENDING'}
           </span>
           <div className="theme-pills" role="group" aria-label="Studio Theme">
             {(['dark', 'gold', 'copper', 'paper'] as const).map((t) => (
@@ -1411,7 +1565,7 @@ export default function App() {
                   className={`sanctum-tab ${editorTab === 'bible' ? 'active' : ''}`}
                   onClick={() => setEditorTab('bible')}
                 >
-                  5. Story Bible ({draft.storyBible?.length ?? 0})
+                  5. Cast &amp; Continuity ({draft.storyBible?.length ?? 0})
                 </button>
               </nav>
 
@@ -1511,7 +1665,7 @@ export default function App() {
                     {autofillProposal.storyBibleEntries.length > 0 && (
                       <div style={{ marginTop: 10 }}>
                         <div className="pane-label" style={{ marginBottom: 6 }}>
-                          Story Bible Entries to Import
+                          Cast &amp; Continuity Entries to Import
                         </div>
                         <div className="pill-row">
                           {autofillProposal.storyBibleEntries.map((entry) => (
@@ -2169,7 +2323,7 @@ export default function App() {
                                       (e) => e.name.toLowerCase() === name.toLowerCase()
                                     )
                                   ) {
-                                    setNotice({ text: `"${name}" is already in your Story Bible.` });
+                                    setNotice({ text: `"${name}" is already in Cast & Continuity.` });
                                     return;
                                   }
                                   setDraft({
@@ -2186,7 +2340,7 @@ export default function App() {
                                       },
                                     ],
                                   });
-                                  setNotice({ text: `Added "${name}" to Story Bible.` });
+                                  setNotice({ text: `Added "${name}" to Cast & Continuity.` });
                                 }}
                               >
                                 + {name}
@@ -2200,6 +2354,7 @@ export default function App() {
                 )}
 
                 {editorTab === 'pricing' && (
+                  <>
                   <div className="editorial-card">
                     <h2 className="editorial-card-title">Pricing, Royalties &amp; Amazon KDP Run</h2>
                     <p className="editorial-card-sub">
@@ -2290,8 +2445,8 @@ export default function App() {
                       <div>
                         <strong style={{ fontSize: 13 }}>Pre-Submission Final Editorial Pass</strong>
                         <p className="editorial-card-sub" style={{ margin: '2px 0 0' }}>
-                          Send your opening, closing, blurb &amp; Story Bible to Gemini Editor for a
-                          final pass before filling KDP.
+                          Send your opening, closing, blurb &amp; Cast &amp; Continuity notes to
+                          Gemini Editor for a final pass before filling KDP.
                         </p>
                       </div>
                       <div className="hero-actions">
@@ -2347,6 +2502,87 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Amazon KDP Sales & Royalties Ingest */}
+                  <div className="editorial-card">
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <div>
+                        <h2 className="editorial-card-title">
+                          Amazon KDP Sales &amp; Royalties Ingest
+                        </h2>
+                        <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                          Capture live sales directly from your logged-in KDP Reports dashboard or
+                          import an official KDP CSV report.
+                        </p>
+                      </div>
+                      <div className="hero-actions">
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={busy}
+                          onClick={() => void handleCaptureKdpSales()}
+                        >
+                          Capture Live Sales (KDP Reports)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={busy}
+                          onClick={() => void handleImportKdpSalesCsv()}
+                        >
+                          Import KDP CSV Report
+                        </button>
+                      </div>
+                    </div>
+
+                    {latestSales ? (
+                      <>
+                        <div className="pill-row" style={{ marginBottom: 10 }}>
+                          <span className="pill ok">
+                            Royalties: {latestSales.currency}
+                            {Number(latestSales.totalEstimatedRoyalty || 0).toFixed(2)}
+                          </span>
+                          <span className="pill accent">
+                            Units Ordered: {latestSales.totalUnitsOrdered.toLocaleString()}
+                          </span>
+                          <span className="pill violet">
+                            KENP Read: {latestSales.totalKenpRead.toLocaleString()}
+                          </span>
+                          <span className="pill">Source: {latestSales.source}</span>
+                        </div>
+                        {latestSales.titles && latestSales.titles.length > 0 && (
+                          <div className="checklist" style={{ marginBottom: 0 }}>
+                            {latestSales.titles.slice(0, 8).map((row, idx) => (
+                              <div key={idx} className="check-item">
+                                <span>{row.title}</span>
+                                <span className="check-ok">
+                                  {row.unitsOrdered} units · {row.kenpRead.toLocaleString()} KENP ·{' '}
+                                  {row.currency}
+                                  {Number(row.estimatedRoyalty || 0).toFixed(2)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                        No KDP sales snapshot ingested yet. Click{' '}
+                        <strong>Capture Live Sales (KDP Reports)</strong> or{' '}
+                        <strong>Import KDP CSV Report</strong> above to track royalties here.
+                      </p>
+                    )}
+                  </div>
+                </>
                 )}
 
                 {editorTab === 'gemini' && (
@@ -2371,8 +2607,8 @@ export default function App() {
                           </span>
                           <span className="catalog-card-title">Writing &amp; Inline Editorial</span>
                           <span className="catalog-card-summary">
-                            Warms up 1 Gemini Editorial tab loaded with your book &amp; Story Bible
-                            for live inline rewrites.
+                            Warms up 1 Gemini Editorial tab loaded with your book &amp; Cast &amp;
+                            Continuity notes for live inline rewrites.
                           </span>
                         </button>
                         <button
@@ -2539,24 +2775,34 @@ export default function App() {
                       >
                         <div>
                           <h2 className="editorial-card-title">
-                            Story Bible — Characters, Locations &amp; Continuity
+                            Cast &amp; Continuity — Characters, Locations &amp; Backstory
                           </h2>
                           <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
-                            Every entry here is automatically included when you ask Gemini for
-                            continuity checks or inline rewrites.
+                            Auto-filled from your manuscript and automatically sent with every
+                            Gemini continuity check or inline rewrite.
                           </p>
                         </div>
-                        <div className="theme-pills">
-                          {(['All', 'Character', 'Location', 'Plot Thread'] as const).map((k) => (
-                            <button
-                              key={k}
-                              type="button"
-                              className={`theme-pill ${bibleFilter === k ? 'active' : ''}`}
-                              onClick={() => setBibleFilter(k)}
-                            >
-                              {k}
-                            </button>
-                          ))}
+                        <div className="hero-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={busy || !manuscriptText.trim()}
+                            onClick={() => void analyzeManuscript()}
+                          >
+                            Re-Scan from Manuscript
+                          </button>
+                          <div className="theme-pills">
+                            {(['All', 'Character', 'Location', 'Plot Thread'] as const).map((k) => (
+                              <button
+                                key={k}
+                                type="button"
+                                className={`theme-pill ${bibleFilter === k ? 'active' : ''}`}
+                                onClick={() => setBibleFilter(k)}
+                              >
+                                {k}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
 
@@ -2633,7 +2879,7 @@ export default function App() {
                     </div>
 
                     <div className="editorial-card">
-                      <h2 className="editorial-card-title">Add Story Bible Entry</h2>
+                      <h2 className="editorial-card-title">Add Cast &amp; Continuity Entry</h2>
                       <div className="grid-form">
                         <div className="field">
                           <label htmlFor="sb-kind">Category</label>
@@ -2720,11 +2966,11 @@ export default function App() {
                               notes: '',
                             });
                             setNotice({
-                              text: `Added "${entry.name}" to Story Bible. Click Save Draft to persist.`,
+                              text: `Added "${entry.name}" to Cast & Continuity. Click Save Draft to persist.`,
                             });
                           }}
                         >
-                          + Add to Story Bible
+                          + Add to Cast &amp; Continuity
                         </button>
                       </div>
                     </div>

@@ -42,6 +42,8 @@ public static class Program
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
         builder.Services.AddSingleton<PersistentBrowserSession>();
+        builder.Services.AddSingleton<BrowserExtensionBridgeService>();
+        builder.Services.AddSingleton<KdpSalesService>();
         builder.Services.AddSingleton<KdpAutomationService>();
         builder.Services.AddSingleton<GeminiPartnerService>();
 
@@ -59,7 +61,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.7.0",
+            version = "0.8.0",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
@@ -233,21 +235,128 @@ public static class Program
             return Results.Ok(result);
         });
 
-        app.MapPost("/api/session/warmup", async (WarmupSessionRequest request, PersistentBrowserSession browser, CancellationToken ct) =>
+        var extensionFolder = Path.Combine(AppContext.BaseDirectory, "extension");
+
+        app.MapGet("/api/extension/status", (BrowserExtensionBridgeService bridge) =>
+            Results.Ok(bridge.GetStatusSnapshot(extensionFolder)));
+
+        app.MapPost("/api/extension/heartbeat", (ExtensionHeartbeatRequest req, BrowserExtensionBridgeService bridge) =>
+        {
+            bridge.RecordHeartbeat(req.Version, req.Tabs);
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapGet("/api/extension/next", (BrowserExtensionBridgeService bridge) =>
+        {
+            var job = bridge.DequeueNextJob();
+            return job is null ? Results.Ok(new { id = 0 }) : Results.Ok(job);
+        });
+
+        app.MapPost("/api/extension/jobs/{id:long}", (long id, ExtensionJobResult result, BrowserExtensionBridgeService bridge) =>
+        {
+            var ok = bridge.CompleteJob(id, result);
+            return Results.Ok(new { ok });
+        });
+
+        app.MapPost("/api/extension/install-helper", () =>
         {
             try
             {
-                var warmupPrompt = GeminiPromptCatalog.Render("editorial-warmup", request.Project);
-                var (ok, tabsWarmed, summary) = await browser.WarmupWorkflowTabsAsync(
-                    request.Mode ?? "write-1tab",
-                    warmupPrompt,
-                    cancellationToken: ct).ConfigureAwait(false);
-                return Results.Ok(new { succeeded = ok, tabsWarmed, summary });
+                var chromeCandidates = new[]
+                {
+                    @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Google\Chrome\Application\chrome.exe")
+                };
+                var chromeExe = chromeCandidates.FirstOrDefault(File.Exists);
+                if (!string.IsNullOrWhiteSpace(chromeExe))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = chromeExe,
+                        Arguments = "chrome://extensions",
+                        UseShellExecute = true
+                    });
+                }
             }
-            catch (Exception ex)
+            catch { }
+
+            return Results.Ok(new
             {
-                return Results.BadRequest(new { succeeded = false, tabsWarmed = 0, summary = $"Warmup failed: {ex.Message}" });
+                ok = true,
+                extensionFolder,
+                message = $"Opened chrome://extensions in your real Chrome. Turn on Developer Mode → Load unpacked → paste: {extensionFolder}"
+            });
+        });
+
+        app.MapGet("/api/kdp/sales", (KdpSalesService sales) => Results.Ok(new
+        {
+            latest = sales.GetHistory().FirstOrDefault(),
+            history = sales.GetHistory()
+        }));
+
+        app.MapPost("/api/kdp/sales/capture", async (BrowserExtensionBridgeService bridge, KdpSalesService sales, CancellationToken ct) =>
+        {
+            if (!bridge.IsConnected)
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    error = "Connect your Chrome browser in the top bar first so DTW can read your already-logged-in KDP Reports dashboard."
+                });
             }
+
+            var res = await bridge.ExecuteJobAsync("kdp-capture-sales", timeout: TimeSpan.FromSeconds(30), cancellationToken: ct).ConfigureAwait(false);
+            if (!res.Ok || string.IsNullOrWhiteSpace(res.Reply))
+            {
+                return Results.BadRequest(new { ok = false, error = string.IsNullOrWhiteSpace(res.Error) ? "Could not capture KDP Reports dashboard." : res.Error });
+            }
+
+            var snapshot = sales.SaveSnapshot(KdpSalesService.ParseDashboardText(res.Reply));
+            return Results.Ok(new { ok = true, snapshot, history = sales.GetHistory() });
+        });
+
+        app.MapPost("/api/kdp/sales/import-csv", async (KdpSalesService sales) =>
+        {
+            if (activeWindow is null || activeWindow.IsDisposed)
+            {
+                return Results.BadRequest(new { ok = false, error = "Desktop file picker unavailable in headless mode." });
+            }
+
+            var selected = await activeWindow.PickLocalFileAsync(
+                "Select Amazon KDP Sales / Royalty CSV Report",
+                "KDP CSV Reports (*.csv)|*.csv|All Files (*.*)|*.*").ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(selected) || !File.Exists(selected))
+            {
+                return Results.Ok(new { ok = false, cancelled = true });
+            }
+
+            var csv = await File.ReadAllTextAsync(selected).ConfigureAwait(false);
+            var snapshot = sales.SaveSnapshot(KdpSalesService.ParseCsv(csv, Path.GetFileName(selected)));
+            return Results.Ok(new { ok = true, snapshot, history = sales.GetHistory() });
+        });
+
+        app.MapPost("/api/session/warmup", async (WarmupSessionRequest request, BrowserExtensionBridgeService bridge, CancellationToken ct) =>
+        {
+            if (!bridge.IsConnected)
+            {
+                return Results.BadRequest(new
+                {
+                    succeeded = false,
+                    tabsWarmed = 0,
+                    summary = "Click 'Connect My Chrome' in the top bar first so DTW warms up tabs inside your existing, already-logged-in Chrome window."
+                });
+            }
+
+            var warmupPrompt = GeminiPromptCatalog.Render("editorial-warmup", request.Project);
+            var res = await bridge.ExecuteJobAsync("warmup-tabs", warmupPrompt, request.Mode ?? "write-1tab", TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                succeeded = res.Ok,
+                tabsWarmed = res.TabsWarmed,
+                summary = res.Ok ? res.Reply : (string.IsNullOrWhiteSpace(res.Error) ? "Warmup failed." : res.Error)
+            });
         });
 
         app.MapPost("/api/window/drag", () =>
@@ -490,4 +599,5 @@ public static class Program
     private sealed record WarmupSessionRequest(string? Mode, BookProject? Project);
     private sealed record FinalPassRequest(BookProject? Project, string? ManuscriptText);
     private sealed record CaptureCoverRequest(BookProject? Project, string? Prompt, bool CaptureExistingOnly = false);
+    private sealed record ExtensionHeartbeatRequest(string? Version, List<ExtensionTabSummary>? Tabs);
 }
