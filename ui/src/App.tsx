@@ -55,8 +55,29 @@ interface BookProject {
   pricing: BookPricing;
   automation: AutomationGuardOptions;
   storyBible: StoryBibleEntry[];
+  finalEditorialPassCompleted: boolean;
   stage: number | string;
   updatedAtUtc: string;
+}
+
+interface BlurbOption {
+  style: string;
+  label: string;
+  blurbHtml: string;
+}
+
+interface DetectedSection {
+  heading: string;
+  characterOffset: number;
+}
+
+interface ManuscriptAnalysisResult {
+  wordCount: number;
+  estimatedReadingMinutes: number;
+  sections: DetectedSection[];
+  blurbOptions: BlurbOption[];
+  suggestedKeywords: string[];
+  candidateNames: string[];
 }
 
 interface GuardStatus {
@@ -160,6 +181,7 @@ function createBlankProject(sample = false): BookProject {
           },
         ]
       : [],
+    finalEditorialPassCompleted: false,
     stage: 'Draft',
     updatedAtUtc: new Date().toISOString(),
   };
@@ -198,6 +220,7 @@ export default function App() {
     end: number;
     text: string;
   }>({ start: 0, end: 0, text: '' });
+  const [analysis, setAnalysis] = useState<ManuscriptAnalysisResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -258,6 +281,7 @@ export default function App() {
     setNotice(null);
     setManuscriptText('');
     setManuscriptSelection({ start: 0, end: 0, text: '' });
+    setAnalysis(null);
     setCoverDims(null);
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
@@ -301,11 +325,133 @@ export default function App() {
       }
       setManuscriptText(data.content || '');
       setManuscriptSelection({ start: 0, end: 0, text: '' });
+      if (data.content) {
+        void analyzeManuscript(data.content, draft, true);
+      }
       if (!silent) {
         setNotice({ text: `Loaded manuscript (${data.wordCount ?? 0} words) into the editor.` });
       }
     } catch {
       if (!silent) setNotice({ text: 'Could not read manuscript from local host.', isError: true });
+    }
+  }
+
+  async function analyzeManuscript(textOverride?: string, projectOverride?: BookProject | null, silent = false) {
+    const content = textOverride ?? manuscriptText;
+    if (!content.trim()) {
+      if (!silent) setNotice({ text: 'Load or type some manuscript text first to generate blurb & keyword suggestions.' });
+      return;
+    }
+    try {
+      const res = await fetch('/api/manuscript/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, project: projectOverride ?? draft }),
+      });
+      if (res.ok) {
+        const result: ManuscriptAnalysisResult = await res.json();
+        setAnalysis(result);
+        if (!silent) {
+          setNotice({
+            text: `Analyzed ${result.wordCount.toLocaleString()} words (${result.sections.length} section(s), ${result.blurbOptions.length} blurb options ready).`,
+          });
+        }
+      }
+    } catch {
+      if (!silent) setNotice({ text: 'Could not analyze manuscript.', isError: true });
+    }
+  }
+
+  function insertSectionIntoManuscript(kind: 'chapter' | 'scene' | 'prologue' | 'epilogue' | 'note') {
+    const nextChapterNum = (analysis?.sections.length ?? 0) + 1;
+    const snippet =
+      kind === 'chapter'
+        ? `\n\nChapter ${nextChapterNum}\n\n`
+        : kind === 'scene'
+          ? `\n\n* * *\n\n`
+          : kind === 'prologue'
+            ? `Prologue\n\n`
+            : kind === 'epilogue'
+              ? `\n\nEpilogue\n\n`
+              : `\n\nAuthor's Note\n\n`;
+
+    const pos =
+      kind === 'prologue'
+        ? 0
+        : kind === 'epilogue' || kind === 'note'
+          ? manuscriptText.length
+          : manuscriptSelection.end > 0
+            ? manuscriptSelection.end
+            : manuscriptText.length;
+
+    const updated = manuscriptText.slice(0, pos) + snippet + manuscriptText.slice(pos);
+    setManuscriptText(updated);
+    void analyzeManuscript(updated, draft, true);
+    setNotice({ text: `Inserted ${kind} section into your draft. Click Save Manuscript (.docx) to persist.` });
+  }
+
+  async function handleWarmupSession(mode: 'write-1tab' | 'publish-2tab' | 'studio-3tab') {
+    if (!draft) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/session/warmup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, project: draft }),
+      });
+      const data = await res.json();
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'SessionWarmup',
+          message: data.summary || `Warmed up browser session (${mode}).`,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({
+        text: data.summary || 'Browser session warmed up inside one unified window.',
+        isError: !res.ok || data.succeeded === false,
+      });
+    } catch {
+      setNotice({ text: 'Could not warm up browser session.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFinalEditorialPass() {
+    if (!draft) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/gemini/final-editorial-pass', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: draft, manuscriptText }),
+      });
+      const data = await res.json();
+      if (data.renderedPrompt && navigator.clipboard) {
+        await navigator.clipboard.writeText(data.renderedPrompt).catch(() => {});
+      }
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'FinalEditorialPass',
+          message: data.message || 'Sent Final Editorial Pass to Gemini Editor tab.',
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({
+        text: data.message || 'Final Editorial Pass sent to Gemini Editor. Review feedback, then mark pass complete.',
+        isError: !res.ok || data.succeeded === false,
+      });
+    } catch {
+      setNotice({ text: 'Could not reach Gemini Editor for final pass.', isError: true });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1308,6 +1454,14 @@ export default function App() {
                           <button
                             type="button"
                             className="btn-secondary"
+                            disabled={busy || !manuscriptText.trim()}
+                            onClick={() => void analyzeManuscript()}
+                          >
+                            Auto-Suggest Blurb &amp; Keywords
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
                             disabled={busy || !draft.assets.manuscriptPath.trim()}
                             onClick={() => void loadManuscriptContent(draft.assets.manuscriptPath)}
                           >
@@ -1323,6 +1477,71 @@ export default function App() {
                           </button>
                         </div>
                       </div>
+
+                      {/* Insert Section / Chapter Bar */}
+                      <div className="inline-assist-bar" style={{ marginTop: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
+                          Insert Into Draft:
+                        </span>
+                        <div className="hero-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('chapter')}
+                          >
+                            + Chapter
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('scene')}
+                          >
+                            + Scene Break
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('prologue')}
+                          >
+                            + Prologue
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('epilogue')}
+                          >
+                            + Epilogue
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('note')}
+                          >
+                            + Author&apos;s Note
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={busy}
+                            onClick={() => void handleFinalEditorialPass()}
+                          >
+                            Final Editorial Pass (Gemini)
+                          </button>
+                        </div>
+                      </div>
+
+                      {analysis && analysis.sections.length > 0 && (
+                        <div className="pill-row" style={{ marginBottom: 8 }}>
+                          <span className="pill accent">
+                            Sections ({analysis.sections.length}) · ~{analysis.estimatedReadingMinutes} min read
+                          </span>
+                          {analysis.sections.slice(0, 12).map((sec, idx) => (
+                            <span key={idx} className="pill">
+                              {sec.heading}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <div
                         className={`inline-assist-bar ${manuscriptSelection.text.trim() ? 'active' : ''}`}
@@ -1378,6 +1597,118 @@ export default function App() {
                         placeholder="Write or load your .docx / .txt manuscript here. Highlight any passage and click 'Help Me Rewrite This Part' to get voice-preserving options in Gemini..."
                       />
                     </div>
+
+                    {/* Auto-Fill Blurb, Keywords & Story Bible Suggestions from Manuscript */}
+                    {analysis && analysis.blurbOptions.length > 0 && (
+                      <div className="editorial-card">
+                        <h2 className="editorial-card-title">
+                          Smart Auto-Fill Suggestions from Your Manuscript
+                        </h2>
+                        <p className="editorial-card-sub">
+                          Pick a blurb style or apply extracted keywords &amp; character names in
+                          one click before heading to Amazon KDP.
+                        </p>
+                        <div className="catalog-grid">
+                          {analysis.blurbOptions.map((opt) => (
+                            <div key={opt.style} className="catalog-card" style={{ cursor: 'default' }}>
+                              <span className="pill accent" style={{ alignSelf: 'flex-start' }}>
+                                {opt.label}
+                              </span>
+                              <span className="catalog-card-summary">
+                                {opt.blurbHtml.replace(/<[^>]+>/g, ' ').trim()}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ marginTop: 'auto' }}
+                                onClick={() => {
+                                  setDraft({
+                                    ...draft,
+                                    metadata: { ...draft.metadata, descriptionHtml: opt.blurbHtml },
+                                  });
+                                  setNotice({
+                                    text: `Applied "${opt.label}" blurb to Tab 1 Details. Click Save Draft to keep it.`,
+                                  });
+                                }}
+                              >
+                                Use This Blurb
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        {analysis.suggestedKeywords.length > 0 && (
+                          <div className="inline-assist-bar">
+                            <span style={{ fontSize: 13 }}>
+                              <strong>Suggested Keywords:</strong>{' '}
+                              {analysis.suggestedKeywords.join(', ')}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => {
+                                const merged = Array.from(
+                                  new Set([
+                                    ...keywordsText
+                                      .split(',')
+                                      .map((k) => k.trim())
+                                      .filter(Boolean),
+                                    ...analysis.suggestedKeywords,
+                                  ])
+                                ).slice(0, 7);
+                                setKeywordsText(merged.join(', '));
+                                setNotice({
+                                  text: 'Autofilled suggested keywords into Tab 1 Details.',
+                                });
+                              }}
+                            >
+                              Apply Keywords to Details
+                            </button>
+                          </div>
+                        )}
+
+                        {analysis.candidateNames.length > 0 && (
+                          <div className="pill-row" style={{ marginTop: 8 }}>
+                            <span className="pill violet">Detected Names / Places:</span>
+                            {analysis.candidateNames.map((name) => (
+                              <button
+                                key={name}
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                onClick={() => {
+                                  if (
+                                    (draft.storyBible ?? []).some(
+                                      (e) => e.name.toLowerCase() === name.toLowerCase()
+                                    )
+                                  ) {
+                                    setNotice({ text: `"${name}" is already in your Story Bible.` });
+                                    return;
+                                  }
+                                  setDraft({
+                                    ...draft,
+                                    storyBible: [
+                                      ...(draft.storyBible ?? []),
+                                      {
+                                        id: crypto.randomUUID(),
+                                        kind: 'Character',
+                                        name,
+                                        role: 'Detected from manuscript',
+                                        disposition: '',
+                                        notes: '',
+                                      },
+                                    ],
+                                  });
+                                  setNotice({ text: `Added "${name}" to Story Bible.` });
+                                }}
+                              >
+                                + {name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -1468,14 +1799,48 @@ export default function App() {
                       <div className="royalty-value">£{estimatedRoyaltyGbp.toFixed(2)}</div>
                     </div>
 
-                    <div className="hero-actions" style={{ marginTop: 18 }}>
+                    <div className="inline-assist-bar" style={{ marginTop: 16 }}>
+                      <div>
+                        <strong style={{ fontSize: 13 }}>Pre-Submission Final Editorial Pass</strong>
+                        <p className="editorial-card-sub" style={{ margin: '2px 0 0' }}>
+                          Send your opening, closing, blurb &amp; Story Bible to Gemini Editor for a
+                          final pass before filling KDP.
+                        </p>
+                      </div>
+                      <div className="hero-actions">
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={busy}
+                          onClick={() => void handleFinalEditorialPass()}
+                        >
+                          Run Final Editorial Pass (Gemini)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              finalEditorialPassCompleted: !draft.finalEditorialPassCompleted,
+                            })
+                          }
+                        >
+                          {draft.finalEditorialPassCompleted
+                            ? 'Editorial Pass Marked Complete ✓'
+                            : 'Mark Editorial Pass Complete'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="hero-actions" style={{ marginTop: 14 }}>
                       <button
                         type="button"
                         className="btn-primary"
                         disabled={busy}
                         onClick={() => void handleRunPipeline('live')}
                       >
-                        Send Book to Amazon KDP (Open Chrome &amp; Fill Draft)
+                        Send Book to Amazon KDP (Open Tab &amp; Fill Draft)
                       </button>
                       <button
                         type="button"
@@ -1498,7 +1863,65 @@ export default function App() {
                 )}
 
                 {editorTab === 'gemini' && (
-                  <div className="editorial-card">
+                  <>
+                    <div className="editorial-card">
+                      <h2 className="editorial-card-title">
+                        Suggested Browser Session Warmup (Single Window — No Separate Browsers)
+                      </h2>
+                      <p className="editorial-card-sub">
+                        Choose whether to warm up 1 tab or multiple tabs inside one shared browser
+                        window depending on what you want to do right now:
+                      </p>
+                      <div className="catalog-grid" style={{ marginBottom: 0 }}>
+                        <button
+                          type="button"
+                          className="catalog-card"
+                          disabled={busy}
+                          onClick={() => void handleWarmupSession('write-1tab')}
+                        >
+                          <span className="pill ok" style={{ alignSelf: 'flex-start' }}>
+                            1 TAB · WRITING
+                          </span>
+                          <span className="catalog-card-title">Writing &amp; Inline Editorial</span>
+                          <span className="catalog-card-summary">
+                            Warms up 1 Gemini Editorial tab loaded with your book &amp; Story Bible
+                            for live inline rewrites.
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="catalog-card"
+                          disabled={busy}
+                          onClick={() => void handleWarmupSession('publish-2tab')}
+                        >
+                          <span className="pill amber" style={{ alignSelf: 'flex-start' }}>
+                            2 TABS · PUBLISHING
+                          </span>
+                          <span className="catalog-card-title">Publish &amp; Blurb Session</span>
+                          <span className="catalog-card-summary">
+                            Warms up Gemini Partner + Amazon KDP Bookshelf as 2 tabs in one single
+                            window.
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="catalog-card"
+                          disabled={busy}
+                          onClick={() => void handleWarmupSession('studio-3tab')}
+                        >
+                          <span className="pill violet" style={{ alignSelf: 'flex-start' }}>
+                            3 TABS · FULL STUDIO
+                          </span>
+                          <span className="catalog-card-title">Editorial + Cover Art + KDP</span>
+                          <span className="catalog-card-summary">
+                            Warms up Editorial Gemini, Cover Art Gemini, and Amazon KDP in one
+                            unified window.
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="editorial-card">
                     <div
                       style={{
                         display: 'flex',
@@ -1595,6 +2018,7 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  </>
                 )}
 
                 {editorTab === 'bible' && (
@@ -1881,6 +2305,12 @@ export default function App() {
                   <span>Cover Artwork</span>
                   <span className={coverInfo?.exists ? 'check-ok' : 'check-pending'}>
                     {coverInfo?.exists ? 'ATTACHED' : 'MISSING'}
+                  </span>
+                </div>
+                <div className="check-item">
+                  <span>Final Editorial Pass</span>
+                  <span className={draft.finalEditorialPassCompleted ? 'check-ok' : 'check-pending'}>
+                    {draft.finalEditorialPassCompleted ? 'COMPLETE' : 'RECOMMENDED'}
                   </span>
                 </div>
                 <div className="check-item">

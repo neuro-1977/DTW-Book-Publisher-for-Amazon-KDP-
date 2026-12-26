@@ -73,6 +73,76 @@ public sealed class PersistentBrowserSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Warms up 1, 2, or 3 tabs inside the SAME single persistent browser window
+    /// according to the user's chosen workflow (never opening separate browsers).
+    /// </summary>
+    public async Task<(bool Succeeded, int TabsWarmed, string Summary)> WarmupWorkflowTabsAsync(
+        string mode,
+        string? editorialPrompt,
+        string? userDataDir = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = (mode ?? "write-1tab").Trim().ToLowerInvariant();
+
+        // Tab 1: Gemini Editorial / Writing Partner
+        var geminiPage = await GetOrOpenTabAsync(
+            "https://gemini.google.com",
+            GeminiPromptCatalog.PartnerUrl,
+            userDataDir,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(editorialPrompt))
+        {
+            var composer = geminiPage.Locator("rich-textarea div[contenteditable='true'], div[contenteditable='true'][role='textbox'], textarea").First;
+            try
+            {
+                await composer.WaitForAsync(new LocatorWaitForOptions { Timeout = 4500 }).ConfigureAwait(false);
+                await composer.ClickAsync().ConfigureAwait(false);
+                await composer.FillAsync(editorialPrompt).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Sign-in may be required first; leave tab open cleanly.
+            }
+        }
+
+        var tabsWarmed = 1;
+
+        if (normalized is "publish-2tab" or "studio-3tab")
+        {
+            await GetOrOpenTabAsync(
+                "https://kdp.amazon.com",
+                "https://kdp.amazon.com/en_US/bookshelf",
+                userDataDir,
+                cancellationToken).ConfigureAwait(false);
+            tabsWarmed++;
+        }
+
+        if (normalized == "studio-3tab" && _context is not null)
+        {
+            // Open a dedicated second Gemini tab for Cover Art inside the SAME browser window.
+            var coverTab = await _context.NewPageAsync().ConfigureAwait(false);
+            await coverTab.GotoAsync(GeminiPromptCatalog.PartnerUrl, new PageGotoOptions
+            {
+                WaitUntil = WaitUntilState.DOMContentLoaded,
+                Timeout = 30000
+            }).ConfigureAwait(false);
+            tabsWarmed++;
+        }
+
+        await geminiPage.BringToFrontAsync().ConfigureAwait(false);
+
+        var summary = normalized switch
+        {
+            "publish-2tab" => "Warmed up 2 tabs in one browser window: Gemini Partner + Amazon KDP Bookshelf.",
+            "studio-3tab" => "Warmed up 3 tabs in one browser window: Gemini Editorial + Gemini Cover Art + Amazon KDP Bookshelf.",
+            _ => "Warmed up 1 tab in one browser window: Gemini Editorial Partner (ready for inline rewrites & continuity)."
+        };
+
+        return (true, tabsWarmed, summary);
+    }
+
     private static bool IsContextAlive(IBrowserContext context)
     {
         try

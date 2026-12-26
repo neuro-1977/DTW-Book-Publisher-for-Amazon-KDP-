@@ -59,7 +59,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.4.0",
+            version = "0.5.0",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,
@@ -216,6 +216,43 @@ public static class Program
                 request.Project,
                 request.SurroundingContext);
 
+            var launch = await partner.OpenPartnerAsync(prompt, cancellationToken: ct).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                launch.Succeeded,
+                launch.PromptPrefilled,
+                launch.Url,
+                launch.Message,
+                renderedPrompt = prompt
+            });
+        });
+
+        app.MapPost("/api/manuscript/analyze", (AnalyzeManuscriptRequest request) =>
+        {
+            var result = ManuscriptAnalyzerService.Analyze(request.Content, request.Project);
+            return Results.Ok(result);
+        });
+
+        app.MapPost("/api/session/warmup", async (WarmupSessionRequest request, PersistentBrowserSession browser, CancellationToken ct) =>
+        {
+            try
+            {
+                var warmupPrompt = GeminiPromptCatalog.Render("editorial-warmup", request.Project);
+                var (ok, tabsWarmed, summary) = await browser.WarmupWorkflowTabsAsync(
+                    request.Mode ?? "write-1tab",
+                    warmupPrompt,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return Results.Ok(new { succeeded = ok, tabsWarmed, summary });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { succeeded = false, tabsWarmed = 0, summary = $"Warmup failed: {ex.Message}" });
+            }
+        });
+
+        app.MapPost("/api/gemini/final-editorial-pass", async (FinalPassRequest request, GeminiPartnerService partner, CancellationToken ct) =>
+        {
+            var prompt = GeminiPromptCatalog.RenderFinalEditorialPassPrompt(request.Project, request.ManuscriptText);
             var launch = await partner.OpenPartnerAsync(prompt, cancellationToken: ct).ConfigureAwait(false);
             return Results.Ok(new
             {
@@ -384,4 +421,7 @@ public static class Program
     private sealed record OpenGeminiRequest(string? Prompt);
     private sealed record SaveManuscriptRequest(string? ProjectId, string? FilePath, string? Content);
     private sealed record InlineAssistRequest(string? Mode, string? SelectedText, BookProject? Project, string? SurroundingContext);
+    private sealed record AnalyzeManuscriptRequest(string? Content, BookProject? Project);
+    private sealed record WarmupSessionRequest(string? Mode, BookProject? Project);
+    private sealed record FinalPassRequest(BookProject? Project, string? ManuscriptText);
 }

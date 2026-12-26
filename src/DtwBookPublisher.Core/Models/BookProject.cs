@@ -14,6 +14,7 @@ public sealed class BookProject
     public BookPricing Pricing { get; set; } = new();
     public AutomationGuardOptions Automation { get; set; } = new();
     public List<StoryBibleEntry> StoryBible { get; set; } = [];
+    public bool FinalEditorialPassCompleted { get; set; }
     public KdpPipelineStage Stage { get; set; } = KdpPipelineStage.Draft;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }

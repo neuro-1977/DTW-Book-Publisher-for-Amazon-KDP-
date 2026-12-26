@@ -251,4 +251,34 @@ public sealed class KdpPublishGuardTests
             }
         }
     }
+
+    [Fact]
+    public void ManuscriptAnalyzer_ExtractsSectionsKeywordsNamesAndThreeBlurbOptions()
+    {
+        const string sample = """
+            Chapter One
+
+            Clara Whitmore stood on the wet cobbles of Moor's Edge watching the harbour beacon flicker. The wind carried salt and old secrets from the lighthouse tower.
+
+            Chapter Two
+
+            Inspector Hargrave arrived before dawn with a folded telegram and three unanswered questions about the harbour ledger.
+            """;
+
+        var project = new BookProject
+        {
+            Metadata = new BookMetadata { Title = "The Lantern at Moor's Edge" }
+        };
+
+        var analysis = ManuscriptAnalyzerService.Analyze(sample, project);
+
+        Assert.Equal(2, analysis.Sections.Count);
+        Assert.Equal(3, analysis.BlurbOptions.Count);
+        Assert.NotEmpty(analysis.SuggestedKeywords);
+        Assert.Contains(analysis.CandidateNames, n => n.Contains("Hargrave", StringComparison.Ordinal));
+
+        var finalPass = GeminiPromptCatalog.RenderFinalEditorialPassPrompt(project, sample);
+        Assert.Contains("FINAL PRE-SUBMISSION EDITORIAL PASS", finalPass, StringComparison.Ordinal);
+        Assert.Contains("The Lantern at Moor's Edge", finalPass, StringComparison.Ordinal);
+    }
 }

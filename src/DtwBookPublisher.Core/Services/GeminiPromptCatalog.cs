@@ -289,4 +289,50 @@ Highlighted passage:
 """.Trim()
         };
     }
+
+    /// <summary>
+    /// Builds a comprehensive Final Editorial Pass prompt before Amazon KDP draft submission.
+    /// </summary>
+    public static string RenderFinalEditorialPassPrompt(BookProject? project, string? manuscriptText)
+    {
+        var title = string.IsNullOrWhiteSpace(project?.Metadata.Title)
+            ? "(Untitled Book)"
+            : project!.Metadata.Title.Trim();
+        var author = $"{project?.Metadata.AuthorFirstName} {project?.Metadata.AuthorLastName}".Trim();
+        var authorLine = string.IsNullOrWhiteSpace(author) ? "the author" : author;
+        var blurb = string.IsNullOrWhiteSpace(project?.Metadata.DescriptionHtml)
+            ? "(No blurb drafted yet)"
+            : project!.Metadata.DescriptionHtml.Trim();
+        var keywords = project?.Metadata.Keywords is { Count: > 0 } kw
+            ? string.Join(", ", kw)
+            : "(None)";
+
+        var text = (manuscriptText ?? string.Empty).Trim();
+        var wordCount = ManuscriptService.CountWords(text);
+        var opening = text.Length > 1800 ? text[..1800].Trim() + "..." : text;
+        var closing = text.Length > 3000 ? text[^1200..].Trim() : string.Empty;
+        var bibleSummary = BuildStoryBibleSummary(project);
+        var bibleSection = string.IsNullOrWhiteSpace(bibleSummary) ? string.Empty : $"\n\n{bibleSummary}";
+
+        return
+$"""
+FINAL PRE-SUBMISSION EDITORIAL PASS — "{title}" by {authorLine}
+
+Before I upload this book as a draft to Amazon KDP, please perform a final editorial check (advisory only — keep my personal voice intact):
+1. Does the KDP blurb accurately match the tone and promise of the opening? Suggest any quick polish.
+2. Are there any continuity, naming, or pacing issues between the opening, closing, and Story Bible?
+3. Are the 7 keywords and format/pricing ready for Amazon KDP?
+4. Give me a clear GO / POLISH FIRST verdict with at most 5 concrete bullet points.
+
+Book Summary:
+- Format: {project?.Format ?? "ebook"} | Word Count: {wordCount:N0}
+- Keywords: {keywords}
+- Blurb:
+{blurb}{bibleSection}
+
+Opening Excerpt:
+{(string.IsNullOrWhiteSpace(opening) ? "(No manuscript text loaded in editor yet.)" : opening)}
+{(string.IsNullOrWhiteSpace(closing) ? string.Empty : $"\n\nClosing Excerpt:\n{closing}")}
+""".Trim();
+    }
 }
