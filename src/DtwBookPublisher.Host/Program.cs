@@ -665,13 +665,23 @@ public static class Program
             return Results.Ok(new { ok = true, fileName = Path.GetFileName(full), mimeType = mime, isPdf = ext == ".pdf", base64 = Convert.ToBase64String(bytes) });
         });
 
-        app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, ProjectStore store, CancellationToken ct) =>
+        app.MapPost("/api/kdp/run-draft", async (BookProject project, BrowserExtensionBridgeService bridge, CancellationToken ct) =>
         {
             // Always enforce StopBeforePublish = true on the local draft-run endpoint.
             project.Automation ??= new AutomationGuardOptions();
             project.Automation.StopBeforePublish = true;
             project.Automation.DryRun = true;
             project.Automation.ExplicitProductionPublishConfirmed = false;
+
+            if (!project.Metadata.PublishingRightsConfirmed
+                || !project.Metadata.AdultContentReviewed
+                || !project.Metadata.AiDisclosureConfirmed)
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    guarded = true,
+                    error = "Review and confirm publishing rights, audience classification and AI disclosure before opening a KDP draft. No declarations have been submitted."
+                });
 
             if (!bridge.IsConnected)
             {
@@ -683,7 +693,8 @@ public static class Program
                 });
             }
 
-            // Zero-multi-click enrichment: auto-fill missing keywords, blurb, explicit-content, Amazon-comp price, and AI provenance before filling KDP
+            // Read-only manuscript analysis provides suggestions; it may not override
+            // the author's published blurb, pricing, adult-content or AI declarations.
             var explicitReason = "No sexually explicit adult content detected.";
             var pricingRationale = string.Empty;
             var aiRationale = string.Empty;
@@ -693,34 +704,12 @@ public static class Program
                 {
                     var doc = ManuscriptService.Load(project.Assets.ManuscriptPath);
                     var analysis = ManuscriptAnalyzerService.Analyze(doc.Content, project);
-                    if (project.Metadata.Keywords.Count == 0 && analysis.SuggestedKeywords.Count > 0)
-                        project.Metadata.Keywords = analysis.SuggestedKeywords.Take(7).ToList();
-                    if (string.IsNullOrWhiteSpace(project.Metadata.DescriptionHtml) && analysis.BlurbOptions.Count > 0)
-                        project.Metadata.DescriptionHtml = analysis.BlurbOptions[0].BlurbHtml;
-                    if (!project.Metadata.AdultContent && analysis.ExplicitContentDetected)
-                        project.Metadata.AdultContent = true;
+                    // Keep all author-reviewed metadata unchanged. The existing
+                    // editorial preview is the place to accept suggestions.
                     explicitReason = analysis.ExplicitContentReason;
+                    pricingRationale = analysis.SuggestedPricing?.Rationale ?? string.Empty;
+                    aiRationale = analysis.SuggestedAiDisclosure?.Rationale ?? string.Empty;
 
-                    if (analysis.SuggestedPricing is not null)
-                    {
-                        project.Pricing ??= new BookPricing();
-                        if (project.Pricing.ListPriceGbp <= 0)
-                            project.Pricing.ListPriceGbp = analysis.SuggestedPricing.SuggestedPriceGbp;
-                        if (string.IsNullOrWhiteSpace(project.Pricing.RoyaltyPlan))
-                            project.Pricing.RoyaltyPlan = analysis.SuggestedPricing.RoyaltyPlan;
-                        pricingRationale = analysis.SuggestedPricing.Rationale;
-                    }
-
-                    if (analysis.SuggestedAiDisclosure is not null)
-                    {
-                        project.Metadata.AiDisclosure ??= new AiDisclosureSettings();
-                        project.Metadata.AiDisclosure.Text = analysis.SuggestedAiDisclosure.TextLevel;
-                        project.Metadata.AiDisclosure.Images = analysis.SuggestedAiDisclosure.ImagesLevel;
-                        project.Metadata.AiDisclosure.Translations = analysis.SuggestedAiDisclosure.TranslationsLevel;
-                        aiRationale = analysis.SuggestedAiDisclosure.Rationale;
-                    }
-
-                    store.SaveProject(project);
                 }
                 catch { /* proceed with existing project metadata */ }
             }
@@ -741,6 +730,9 @@ public static class Program
                 keywords = project.Metadata.Keywords,
                 categories = project.Metadata.Categories,
                 adultContent = project.Metadata.AdultContent,
+                publishingRightsConfirmed = project.Metadata.PublishingRightsConfirmed,
+                adultContentReviewed = project.Metadata.AdultContentReviewed,
+                aiDisclosureConfirmed = project.Metadata.AiDisclosureConfirmed,
                 explicitReason,
                 pricingRationale,
                 aiRationale,
@@ -774,7 +766,9 @@ public static class Program
                 {
                     ok = false,
                     guarded = true,
-                    error = string.IsNullOrWhiteSpace(res.Error) ? "Could not drive your Chrome KDP tab." : res.Error
+                    error = !string.IsNullOrWhiteSpace(res.Error) ? res.Error
+                        : !string.IsNullOrWhiteSpace(res.Reply) ? res.Reply
+                        : "Could not drive your Chrome KDP tab."
                 });
             }
 
@@ -787,9 +781,9 @@ public static class Program
             return Results.Ok(new
             {
                 ok = true,
-                succeeded = true,
-                stoppedAtSafeDraft = true,
-                message = res.Reply,
+                succeeded = false,
+                stoppedAtSafeDraft = false,
+                message = res.Reply + " Browser input completed, but Amazon has not confirmed a saved draft.",
                 logs
             });
         });
