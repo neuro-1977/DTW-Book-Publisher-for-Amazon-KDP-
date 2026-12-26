@@ -480,4 +480,70 @@ public sealed class KdpPublishGuardTests
                 Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void KdpPrintMathService_ComputesExactSpineGutterAndPreflight()
+    {
+        var book = new BookProject
+        {
+            Format = "paperback",
+            Metadata = new BookMetadata
+            {
+                Title = "The Lantern at Moor's Edge",
+                AuthorFirstName = "Eleanor",
+                AuthorLastName = "Vance",
+                DescriptionHtml = "<p>A richly drawn coastal mystery full of atmosphere and heart.</p>",
+                Keywords = ["cozy mystery", "british coast", "village", "lantern", "detective"]
+            },
+            Paperback = new PaperbackOptions
+            {
+                TrimSize = "6 x 9 in",
+                InkAndPaperType = "Black & white interior with cream paper",
+                Bleed = "No Bleed"
+            },
+            Pricing = new BookPricing { ListPriceGbp = 8.99m }
+        };
+
+        var report = KdpPrintMathService.RunPreflight(book, 55000);
+        Assert.True(report.Geometry.EstimatedPages >= 200);
+        Assert.True(report.Geometry.SpineWidthInches > 0.45);
+        Assert.Equal(0.500, report.Geometry.InsideGutterMarginInches);
+        Assert.True(report.Geometry.SpineTextAllowed);
+        Assert.True(report.Geometry.FullCoverWidthPx300Dpi > 3600);
+    }
+
+    [Fact]
+    public void EpubExporterService_ProducesValidEpub3WithUncompressedMimetypeAndNav()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-epub-test-" + Guid.NewGuid().ToString("N"));
+        var epubPath = Path.Combine(tempDir, "test-book.epub");
+        try
+        {
+            var book = new BookProject
+            {
+                Metadata = new BookMetadata
+                {
+                    Title = "The Lantern at Moor's Edge",
+                    AuthorFirstName = "Eleanor",
+                    AuthorLastName = "Vance"
+                }
+            };
+            const string manuscript = "Chapter 1: Harbour Fog\n\nThe lantern flickered.\n\n***\n\nChapter 2: Low Tide\n\nMorning broke over the pier.";
+            var res = EpubExporterService.Export(book, manuscript, epubPath, "cozy");
+            Assert.True(res.Ok);
+            Assert.True(File.Exists(epubPath));
+            Assert.True(res.ChapterCount >= 2);
+
+            using var zip = System.IO.Compression.ZipFile.OpenRead(epubPath);
+            Assert.Equal("mimetype", zip.Entries[0].FullName);
+            Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/nav.xhtml");
+            Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/content.opf");
+            Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/style.css");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

@@ -39,7 +39,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "0.9.3";
+        const string appVersion = "0.9.4";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
@@ -101,6 +101,23 @@ public static class Program
         app.MapPost("/api/portable/import", (PortableImportRequest req, PortableMediaService portable, ProjectStore store, KdpSalesService sales) =>
         {
             var res = portable.ImportFromPortableRoot(req.SourceRoot ?? string.Empty, store, sales);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/kdp/preflight", (PreflightRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var report = KdpPrintMathService.RunPreflight(project, req.WordCount);
+            return Results.Ok(report);
+        });
+
+        app.MapPost("/api/manuscript/export-epub", (ExportEpubRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
+            var outPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{safeTitle}.epub");
+            var res = EpubExporterService.Export(project, req.Content ?? string.Empty, outPath, req.Theme ?? "classic");
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
@@ -876,4 +893,6 @@ public static class Program
     private sealed record UpdateDownloadRequest(string? Destination, string? DownloadUrl, string? Version);
     private sealed record PortableExportRequest(string? TargetRoot, string? Theme, bool IncludeInstaller = true);
     private sealed record PortableImportRequest(string? SourceRoot);
+    private sealed record PreflightRequest(BookProject? Project, int WordCount);
+    private sealed record ExportEpubRequest(BookProject? Project, string? Content, string? Theme);
 }

@@ -122,6 +122,39 @@ interface AppUpdateInfo {
   error: string;
 }
 
+interface KdpPrintGeometry {
+  trimSize: string;
+  trimWidthInches: number;
+  trimHeightInches: number;
+  estimatedPages: number;
+  spineWidthInches: number;
+  spineWidthMm: number;
+  fullCoverWidthInches: number;
+  fullCoverHeightInches: number;
+  fullCoverWidthPx300Dpi: number;
+  fullCoverHeightPx300Dpi: number;
+  insideGutterMarginInches: number;
+  outsideMarginInches: number;
+  spineTextAllowed: boolean;
+  estimatedPrintCostGbp: number;
+  minimumListPriceGbp: number;
+}
+
+interface KdpPreflightItem {
+  check: string;
+  status: string;
+  detail: string;
+}
+
+interface KdpPreflightReport {
+  readyForKdpDraft: boolean;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  geometry: KdpPrintGeometry;
+  items: KdpPreflightItem[];
+}
+
 interface RemovableDriveInfo {
   rootPath: string;
   volumeLabel: string;
@@ -330,6 +363,8 @@ export default function App() {
   const [includeUsbInstaller, setIncludeUsbInstaller] = useState(true);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbStatusMsg, setUsbStatusMsg] = useState('');
+  const [preflightReport, setPreflightReport] = useState<KdpPreflightReport | null>(null);
+  const [epubTheme, setEpubTheme] = useState<'classic' | 'modern' | 'cozy'>('classic');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [logs, setLogs] = useState<KdpRunLogEntry[]>([
@@ -718,8 +753,15 @@ export default function App() {
     }
   }
 
-  function insertSectionIntoManuscript(kind: 'chapter' | 'scene' | 'prologue' | 'epilogue' | 'note') {
+  function insertSectionIntoManuscript(
+    kind: 'chapter' | 'scene' | 'prologue' | 'epilogue' | 'note' | 'titlepage' | 'copyright' | 'dedication' | 'about'
+  ) {
     const nextChapterNum = (analysis?.sections.length ?? 0) + 1;
+    const bookTitle = draft?.metadata.title?.trim() || 'Untitled Book';
+    const bookSub = draft?.metadata.subtitle?.trim() || '';
+    const authorName = `${draft?.metadata.authorFirstName || ''} ${draft?.metadata.authorLastName || ''}`.trim() || 'Author Name';
+    const year = new Date().getFullYear();
+
     const snippet =
       kind === 'chapter'
         ? `\n\nChapter ${nextChapterNum}\n\n`
@@ -729,21 +771,72 @@ export default function App() {
             ? `Prologue\n\n`
             : kind === 'epilogue'
               ? `\n\nEpilogue\n\n`
-              : `\n\nAuthor's Note\n\n`;
+              : kind === 'titlepage'
+                ? `${bookTitle}${bookSub ? `\n${bookSub}` : ''}\n\nby ${authorName}\n\n`
+                : kind === 'copyright'
+                  ? `Copyright © ${year} ${authorName}\n\nAll rights reserved. No part of this publication may be reproduced, distributed, or transmitted in any form without the prior written permission of the publisher.\n\nThis is a work of fiction. Names, characters, places, and incidents are either the product of the author's imagination or used fictitiously.\n\n`
+                  : kind === 'dedication'
+                    ? `Dedication\n\nFor those who read late into the night.\n\n`
+                    : kind === 'about'
+                      ? `\n\nAbout the Author\n\n${authorName} writes stories filled with heart, atmosphere, and memorable characters.\n\n`
+                      : `\n\nAuthor's Note\n\n`;
 
-    const pos =
-      kind === 'prologue'
-        ? 0
-        : kind === 'epilogue' || kind === 'note'
-          ? manuscriptText.length
-          : manuscriptSelection.end > 0
-            ? manuscriptSelection.end
-            : manuscriptText.length;
+    const isFrontMatter = kind === 'prologue' || kind === 'titlepage' || kind === 'copyright' || kind === 'dedication';
+    const isBackMatter = kind === 'epilogue' || kind === 'note' || kind === 'about';
+    const pos = isFrontMatter
+      ? 0
+      : isBackMatter
+        ? manuscriptText.length
+        : manuscriptSelection.end > 0
+          ? manuscriptSelection.end
+          : manuscriptText.length;
 
     const updated = manuscriptText.slice(0, pos) + snippet + manuscriptText.slice(pos);
     setManuscriptText(updated);
     void analyzeManuscript(updated, draft, true);
-    setNotice({ text: `Inserted ${kind} section into your draft. Click Save Manuscript (.docx) to persist.` });
+    setNotice({ text: `Inserted ${kind} template into your draft. Click Save Manuscript (.docx) or Export KDP EPUB to save.` });
+  }
+
+  async function handleRunPreflight() {
+    if (!draft) return;
+    try {
+      const res = await fetch('/api/kdp/preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: draft, wordCount: manuscriptWordCount }),
+      });
+      if (!res.ok) return;
+      const report: KdpPreflightReport = await res.json();
+      setPreflightReport(report);
+    } catch {
+      // Ignore transient preflight error.
+    }
+  }
+
+  async function handleExportEpub() {
+    if (!draft) return;
+    if (!manuscriptText.trim()) {
+      setNotice({ text: 'Load or write your manuscript first before exporting EPUB.', isError: true });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/manuscript/export-epub', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: draft, content: manuscriptText, theme: epubTheme }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || 'Could not export EPUB.', isError: true });
+        return;
+      }
+      setNotice({ text: data.message });
+    } catch {
+      setNotice({ text: 'EPUB export request failed.', isError: true });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleWarmupSession(mode: 'write-1tab' | 'publish-2tab' | 'studio-3tab') {
@@ -2692,6 +2785,27 @@ export default function App() {
                           <button
                             type="button"
                             className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('titlepage')}
+                          >
+                            + Title Page
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('copyright')}
+                          >
+                            + Copyright
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => insertSectionIntoManuscript('dedication')}
+                          >
+                            + Dedication
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
                             onClick={() => insertSectionIntoManuscript('chapter')}
                           >
                             + Chapter
@@ -2706,23 +2820,27 @@ export default function App() {
                           <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('prologue')}
+                            onClick={() => insertSectionIntoManuscript('about')}
                           >
-                            + Prologue
+                            + About Author
                           </button>
+                          <select
+                            aria-label="EPUB Typography Theme"
+                            value={epubTheme}
+                            onChange={(e) => setEpubTheme(e.target.value as 'classic' | 'modern' | 'cozy')}
+                            style={{ width: 'auto', padding: '6px 10px' }}
+                          >
+                            <option value="classic">Theme: Classic Novel</option>
+                            <option value="modern">Theme: Modern Clean</option>
+                            <option value="cozy">Theme: Cozy Serif</option>
+                          </select>
                           <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('epilogue')}
+                            disabled={busy || !manuscriptText.trim()}
+                            onClick={() => void handleExportEpub()}
                           >
-                            + Epilogue
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('note')}
-                          >
-                            + Author&apos;s Note
+                            Export KDP EPUB
                           </button>
                           <button
                             type="button"
@@ -2969,6 +3087,71 @@ export default function App() {
 
                 {editorTab === 'pricing' && (
                   <>
+                  <div className="editorial-card">
+                    <div className="hero-top">
+                      <div>
+                        <h2 className="editorial-card-title">
+                          KDP Print Geometry &amp; Pre-Upload Preflight
+                        </h2>
+                        <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                          Deterministic Amazon KDP paperback spine, gutter margin, 300 DPI full-wrap cover
+                          calculator, and pre-upload readiness check.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleRunPreflight()}
+                      >
+                        Run KDP Preflight Check
+                      </button>
+                    </div>
+                    {preflightReport && (
+                      <div style={{ marginTop: 12 }}>
+                        <div className="pill-row" style={{ marginBottom: 10 }}>
+                          <span className={`pill ${preflightReport.readyForKdpDraft ? 'ok' : 'amber'}`}>
+                            {preflightReport.readyForKdpDraft ? 'PREFLIGHT READY' : `${preflightReport.failCount} ITEM(S) TO FIX`}
+                          </span>
+                          <span className="pill">
+                            Est. {preflightReport.geometry.estimatedPages} pages ({preflightReport.geometry.trimSize})
+                          </span>
+                          <span className="pill">
+                            Spine: {preflightReport.geometry.spineWidthInches.toFixed(3)}&quot; ({preflightReport.geometry.spineWidthMm.toFixed(1)} mm)
+                          </span>
+                          <span className="pill">
+                            Full Wrap (300 DPI): {preflightReport.geometry.fullCoverWidthPx300Dpi}×{preflightReport.geometry.fullCoverHeightPx300Dpi}px
+                          </span>
+                          <span className="pill">
+                            Inside Gutter: {preflightReport.geometry.insideGutterMarginInches.toFixed(3)}&quot;
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {preflightReport.items.map((item) => (
+                            <div
+                              key={item.check}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                gap: 12,
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                background: 'var(--bg-input)',
+                                border: '1px solid var(--border)',
+                                fontSize: 13,
+                              }}
+                            >
+                              <strong>{item.check}</strong>
+                              <span style={{ color: 'var(--text-secondary)', textAlign: 'right' }}>
+                                [{item.status.toUpperCase()}] {item.detail}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="editorial-card">
                     <h2 className="editorial-card-title">Pricing, Royalties &amp; Amazon KDP Run</h2>
                     <p className="editorial-card-sub">
