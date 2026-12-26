@@ -511,14 +511,20 @@ async function processNextJob() {
                   }
                 }
 
-                // Auto-tick Publishing Rights: "I own the copyright and I hold necessary publishing rights"
-                clickRadioOrCheckbox(
-                  ['#non-public-domain', 'input[name="data[is_public_domain]"][value="false"]', 'input[id*="non-public-domain" i]'],
-                  [/i own the copyright/i],
-                  'Publishing Rights (Own Copyright)'
-                );
+                // Never infer copyright ownership from uploading a manuscript.
+                // The Captain/author must explicitly attest this declaration.
+                if (b.publishingRightsConfirmed === true) {
+                  clickRadioOrCheckbox(
+                    ['#non-public-domain', 'input[name="data[is_public_domain]"][value="false"]', 'input[id*="non-public-domain" i]'],
+                    [/i own the copyright/i],
+                    'Publishing Rights (Author Confirmed)'
+                  );
+                } else {
+                  notes.push('Publishing rights require the author’s own confirmation in KDP; no ownership declaration was made.');
+                }
 
-                // Auto-tick Primary Audience: Sexually Explicit Images or Title (auto-detected from manuscript!)
+                // Do not turn a default false property into a verified audience declaration.
+                if (b.adultContentReviewed === true) {
                 const adultSelectors = b.adultContent
                   ? ['#data-is-adult-content-yes', 'input[name="data[is_adult_content]"][value="true"]', 'input[id*="adult"][value="true"]']
                   : ['#data-is-adult-content-no', 'input[name="data[is_adult_content]"][value="false"]', 'input[id*="adult"][value="false"]'];
@@ -537,6 +543,10 @@ async function processNextJob() {
                       filled.push(`Adult/Explicit Content (${b.adultContent ? 'Yes' : 'No'})`);
                     }
                   }
+                }
+
+                } else {
+                  notes.push('Adult-content declaration requires author review; left unchanged in KDP.');
                 }
 
                 // Auto-fill all 7 KDP Keyword boxes
@@ -569,12 +579,8 @@ async function processNextJob() {
                   }
                 }
 
-                // Auto-tick Release Option: "I am ready to release my book now"
-                clickRadioOrCheckbox(
-                  ['#data-release-option-immediate', 'input[name="data[release_option]"][value="immediate"]', 'input[id*="release-option-immediate" i]'],
-                  [/ready to release my book now/i],
-                  'Release Option (Now)'
-                );
+                // Release timing is a deliberate author choice, not a default.
+                notes.push('Release option left for author confirmation.');
 
                 // Auto-advance via "Save and Continue" ONLY when Categories are already chosen and no red errors exist; otherwise ALWAYS "Save as Draft"
                 const hasCategories = /your title's current categories/i.test(document.body?.innerText || '');
@@ -584,7 +590,7 @@ async function processNextJob() {
                   if (nextClicked) notes.push(`Section complete — auto-clicked "${nextClicked}".`);
                 } else {
                   const savedDraft = clickSafeButton(/^save as draft$/i);
-                  if (savedDraft) notes.push(`Saved safely via "${savedDraft}".`);
+                  if (savedDraft) notes.push(`Clicked "${savedDraft}"; KDP save persistence is not verified.`);
                   if (!hasCategories) {
                     notes.push('Pick 1-3 Categories in KDP, then click Save and Continue (and click Send to KDP again on Tab 2 to auto-upload manuscript + cover + AI disclosure).');
                   }
@@ -673,8 +679,10 @@ async function processNextJob() {
                   }
                 }
 
-                // AI-Generated Content disclosure (top-level Yes/No + granular Texts/Images/Translations dropdowns + tool name boxes)
-                const aiText = b.aiDisclosure?.text || 'None';
+                // AI disclosure is a factual attestation. Do not infer 'None' from
+                // a default model value or invent which tool the author used.
+                if (b.aiDisclosureConfirmed === true && b.aiDisclosure) {
+                const aiText = b.aiDisclosure.text || 'None';
                 const aiImages = b.aiDisclosure?.images || 'None';
                 const aiTranslations = b.aiDisclosure?.translations || 'None';
                 const anyAi = aiText !== 'None' || aiImages !== 'None' || aiTranslations !== 'None';
@@ -750,55 +758,18 @@ async function processNextJob() {
                   pickDropdown(['select[name*="image" i][name*="ai" i]', 'select[id*="ai-image" i]'], 1, aiImages, 'AI Images');
                   pickDropdown(['select[name*="translat" i][name*="ai" i]', 'select[id*="ai-translat" i]'], 2, aiTranslations, 'AI Translations');
 
-                  // Wait for KDP to reveal "Which tool(s) did you use..." text inputs and fill the first box of each
-                  await new Promise((r) => setTimeout(r, 400));
-                  const toolPrompts = Array.from(aiRoot.querySelectorAll('div, section, fieldset')).filter((el) =>
-                    /which tool\(s\) did you use/i.test(el.textContent || '') &&
-                    el.querySelectorAll('input[type="text"], input:not([type])').length >= 1 &&
-                    (el.textContent || '').length < 400
-                  );
-                  for (const block of toolPrompts) {
-                    const txt = (block.textContent || '').toLowerCase();
-                    const firstBox = block.querySelector('input[type="text"], input:not([type])');
-                    if (firstBox && !firstBox.value) {
-                      const toolName = txt.includes('image') ? 'Gemini' : 'Multiple';
-                      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-                      if (setter) setter.call(firstBox, toolName);
-                      else firstBox.value = toolName;
-                      firstBox.dispatchEvent(new Event('input', { bubbles: true }));
-                      firstBox.dispatchEvent(new Event('change', { bubbles: true }));
-                      firstBox.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
-                      filled.push(`AI Tool (${txt.includes('image') ? 'Images' : 'Texts'}: ${toolName})`);
-                    }
-                  }
+                  // KDP may ask which generation tools were used. We cannot
+                  // infer a provider from content type; leave those inputs for
+                  // explicit author confirmation rather than fabricating names.
+                  notes.push('AI tool-name fields, where requested, require the actual tools used by the author.');
+                }
+                } else {
+                  notes.push('AI-generation disclosure was not author-confirmed; no declaration was submitted.');
                 }
 
-                // Accessibility Features: default to "None of the informative images include alternative text" for standard novels
-                clickRadioOrCheckbox(
-                  [],
-                  [/none of the informative images include alternative text/i],
-                  'Accessibility (No Informative Images)'
-                );
-
-                // Tick ALL post-upload confirmation checkboxes ("By clicking this, I confirm that my answers are accurate")
-                // KDP renders one under AI-Generated Content AND a second one under Accessibility Features!
-                await new Promise((r) => setTimeout(r, 350));
-                let confirmCount = 0;
-                const allCheckboxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
-                for (const cb of allCheckboxes) {
-                  const containerText = (cb.closest('label, div, section, fieldset')?.textContent || '');
-                  if (/confirm that my answers are accurate|answers are accurate/i.test(containerText)) {
-                    if (!cb.checked && !cb.disabled) {
-                      cb.click();
-                      cb.checked = true;
-                      cb.dispatchEvent(new Event('change', { bubbles: true }));
-                    }
-                    confirmCount++;
-                  }
-                }
-                if (confirmCount > 0) {
-                  filled.push(`Accuracy Confirmations (${confirmCount})`);
-                }
+                                // Accessibility claims describe the actual manuscript and cover.
+                // Never preselect a negative alt-text statement without reviewing the assets.
+                notes.push('Accessibility declaration left for verified author review.');
 
                 // Report KDP Online Preview / Quality Check status if visible
                 const qcMatch = (document.body?.innerText || '').match(/(Running quality check[^\n]*|We found \d+ possible spelling errors[^\n]*|No spelling errors found[^\n]*)/i);
@@ -808,7 +779,7 @@ async function processNextJob() {
 
                 // ALWAYS default to Save as Draft on Content so uploads settle safely before user proceeds
                 const savedContentDraft = clickSafeButton(/^save as draft$/i);
-                if (savedContentDraft) notes.push(`Saved safely via "${savedContentDraft}" (draft default).`);
+                if (savedContentDraft) notes.push(`Clicked "${savedContentDraft}" (draft default); KDP save persistence is not verified.`);
               }
 
               // === TAB 3: PRICING (HARD STOP BEFORE PUBLISH — ALWAYS SAVE AS DRAFT) ===
@@ -904,11 +875,11 @@ async function processNextJob() {
                 }
                 const saveOk = /save successful/i.test(document.body?.innerText || '');
                 const acctIncomplete = /account information incomplete/i.test(document.body?.innerText || '');
-                if (saveOk) filled.push('Save Successful!');
+                if (saveOk) notes.push('Observed a KDP "Save Successful" banner; this is not yet correlated with the current draft click.');
                 if (acctIncomplete) notes.push('KDP Note: Account Information Incomplete (finish 2SV/tax in KDP Account before final publish).');
                 notes.push(savedPricingDraft
-                  ? `HARD-STOP GUARD ACTIVE: Saved via "${savedPricingDraft}"${saveOk ? ' (Save Successful!)' : ''} — Final Publish button was NEVER clicked.`
-                  : 'HARD-STOP GUARD ACTIVE: Final Publish button was NOT clicked. Review everything and click Save as Draft or Publish when ready.');
+                  ? `HARD-STOP GUARD ACTIVE: Clicked "${savedPricingDraft}" — the server-side saved state remains unverified. Final Publish was NEVER clicked.`
+                  : 'HARD-STOP GUARD ACTIVE: Final Publish was NOT clicked. Save as Draft was not found; inspect the page and author declarations before trying again.');
               }
 
               const domSample = filled.length === 0
@@ -919,7 +890,9 @@ async function processNextJob() {
                 : '';
 
               return {
-                ok: true,
+                ok: Boolean(isDetails || isContent || isPricing),
+                stage: isPricing ? 'pricing-draft-unverified' : isContent ? 'content-draft-unverified' : isDetails ? 'details-draft-unverified' : 'unrecognised',
+                draftPersisted: false, // no server-side readback established
                 filled,
                 notes,
                 url,
@@ -931,7 +904,9 @@ async function processNextJob() {
           const filledList = (fillRes && Array.isArray(fillRes.filled)) ? fillRes.filled : [];
           const noteStr = (fillRes && Array.isArray(fillRes.notes) && fillRes.notes.length > 0) ? ` ${fillRes.notes.join(' ')}` : '';
           result = {
-            ok: true,
+            ok: Boolean(fillRes?.ok) && fillRes?.stage !== 'pricing-draft-unverified',
+            stage: fillRes?.stage || 'unrecognised',
+            draftPersisted: false,
             reply: filledList.length > 0
               ? `Filled ${filledList.length} KDP control(s) in your existing Chrome tab (${filledList.join(', ')}).${noteStr}`
               : `No KDP boxes matched on ${fillRes?.url || 'current tab'}. Live DOM controls seen: ${fillRes?.domSample || 'none'}`,
