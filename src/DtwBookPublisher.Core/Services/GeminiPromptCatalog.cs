@@ -205,7 +205,9 @@ Requirements:
             ? "(Paste a chapter excerpt or describe the cover scene here.)"
             : excerpt.Trim();
 
-        return item.Template
+        var storyBibleBlock = BuildStoryBibleSummary(project);
+
+        var rendered = item.Template
             .Replace("{{TITLE}}", title, StringComparison.Ordinal)
             .Replace("{{SUBTITLE_LINE}}", subtitleLine, StringComparison.Ordinal)
             .Replace("{{AUTHOR}}", author, StringComparison.Ordinal)
@@ -214,6 +216,25 @@ Requirements:
             .Replace("{{KEYWORDS}}", keywords, StringComparison.Ordinal)
             .Replace("{{EXCERPT}}", sceneText, StringComparison.Ordinal)
             .Trim();
+
+        return string.IsNullOrWhiteSpace(storyBibleBlock)
+            ? rendered
+            : $"{rendered}\n\n{storyBibleBlock}";
+    }
+
+    private static string BuildStoryBibleSummary(BookProject? project)
+    {
+        if (project?.StoryBible is not { Count: > 0 } entries) return string.Empty;
+        var lines = entries
+            .Where(e => !string.IsNullOrWhiteSpace(e.Name))
+            .Take(20)
+            .Select(e =>
+                $"- [{e.Kind}] {e.Name.Trim()}" +
+                (string.IsNullOrWhiteSpace(e.Role) ? "" : $" ({e.Role.Trim()})") +
+                (string.IsNullOrWhiteSpace(e.Disposition) ? "" : $" — {e.Disposition.Trim()}") +
+                (string.IsNullOrWhiteSpace(e.Notes) ? "" : $": {e.Notes.Trim()}"));
+        var joined = string.Join("\n", lines);
+        return string.IsNullOrWhiteSpace(joined) ? string.Empty : $"STORY BIBLE (Canonical Continuity Reference):\n{joined}";
     }
 
     /// <summary>
@@ -235,6 +256,8 @@ Requirements:
         var contextBlock = string.IsNullOrWhiteSpace(surroundingContext)
             ? string.Empty
             : $"\n\nSurrounding context (for continuity only — do not rewrite this part):\n{surroundingContext.Trim()}";
+        var bibleSummary = BuildStoryBibleSummary(project);
+        var bibleBlock = string.IsNullOrWhiteSpace(bibleSummary) ? string.Empty : $"\n\n{bibleSummary}";
 
         return (mode ?? "rewrite").Trim().ToLowerInvariant() switch
         {
@@ -244,7 +267,7 @@ Please run a quick continuity and clarity check on this highlighted passage from
 Keep my personal voice intact. Flag any contradictions, unclear pronouns, or awkward transitions, and suggest brief fixes.
 
 Highlighted passage:
-{snippet}{contextBlock}
+{snippet}{contextBlock}{bibleBlock}
 """.Trim(),
 
             "flow" =>
@@ -253,7 +276,7 @@ Please help tighten the pacing, rhythm, and dialogue flow of this highlighted pa
 Preserve my voice and meaning — offer 2 concise polished options and explain briefly what improved.
 
 Highlighted passage:
-{snippet}{contextBlock}
+{snippet}{contextBlock}{bibleBlock}
 """.Trim(),
 
             _ =>
@@ -262,7 +285,7 @@ Help me rewrite this highlighted passage from {title}{authorClause}.
 Keep my personal voice and intent intact — give me 3 distinct alternative phrasings (one subtle polish, one clearer/tighter, one slightly more vivid) so I can choose or adapt my favourite.
 
 Highlighted passage:
-{snippet}{contextBlock}
+{snippet}{contextBlock}{bibleBlock}
 """.Trim()
         };
     }

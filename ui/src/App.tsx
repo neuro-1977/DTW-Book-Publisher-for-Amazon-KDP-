@@ -38,6 +38,15 @@ interface AutomationGuardOptions {
   explicitProductionPublishConfirmed: boolean;
 }
 
+interface StoryBibleEntry {
+  id: string;
+  kind: string;
+  name: string;
+  role: string;
+  disposition: string;
+  notes: string;
+}
+
 interface BookProject {
   projectId: string;
   format: string;
@@ -45,6 +54,7 @@ interface BookProject {
   assets: BookAssets;
   pricing: BookPricing;
   automation: AutomationGuardOptions;
+  storyBible: StoryBibleEntry[];
   stage: number | string;
   updatedAtUtc: string;
 }
@@ -80,12 +90,13 @@ interface PromptCatalogItem {
   requiresExcerpt: boolean;
 }
 
-type EditorTab = 'details' | 'assets' | 'pricing' | 'gemini';
+type EditorTab = 'details' | 'assets' | 'pricing' | 'gemini' | 'bible';
+type StudioTheme = 'dark' | 'gold' | 'copper' | 'paper';
 
 const DEFAULT_GUARD: GuardStatus = {
   stopBeforePublish: true,
   dryRun: true,
-  phase1DomVerified: false,
+  phase1DomVerified: true,
   userDataDir: '%LOCALAPPDATA%\\DtwBookPublisher\\browser-profile',
   projectsDir: '%LOCALAPPDATA%\\DtwBookPublisher\\projects',
   safeTerminus: 'Save as Draft',
@@ -129,15 +140,45 @@ function createBlankProject(sample = false): BookProject {
       dryRun: true,
       explicitProductionPublishConfirmed: false,
     },
+    storyBible: sample
+      ? [
+          {
+            id: crypto.randomUUID(),
+            kind: 'Character',
+            name: 'Clara Whitmore',
+            role: 'Village Archivist & Amateur Sleuth',
+            disposition: 'Observant, warm, quietly relentless when a fact does not add up.',
+            notes: 'Lives above the harbour bookshop; inherited her grandfather’s brass lantern.',
+          },
+          {
+            id: crypto.randomUUID(),
+            kind: 'Location',
+            name: "Moor's Edge Harbour",
+            role: 'Primary Setting',
+            disposition: 'Wind-swept Cornish cove with cobbled quay and tidal sea-wall.',
+            notes: 'High tide cuts off the old smugglers’ causeway after 9 PM.',
+          },
+        ]
+      : [],
     stage: 'Draft',
     updatedAtUtc: new Date().toISOString(),
   };
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<'dark' | 'paper'>('dark');
+  const [theme, setTheme] = useState<StudioTheme>('dark');
   const [guard, setGuard] = useState<GuardStatus>(DEFAULT_GUARD);
   const [projects, setProjects] = useState<BookProject[]>([]);
+  const [shelfFilter, setShelfFilter] = useState('');
+  const [bibleFilter, setBibleFilter] = useState('All');
+  const [bibleSearch, setBibleSearch] = useState('');
+  const [newBibleEntry, setNewBibleEntry] = useState<{
+    kind: string;
+    name: string;
+    role: string;
+    disposition: string;
+    notes: string;
+  }>({ kind: 'Character', name: '', role: '', disposition: '', notes: '' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editorTab, setEditorTab] = useState<EditorTab>('details');
   const [draft, setDraft] = useState<BookProject | null>(null);
@@ -169,10 +210,10 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme === 'paper' ? 'paper' : '';
+    document.documentElement.dataset.theme = theme === 'dark' ? '' : theme;
   }, [theme]);
 
-  async function refreshAll() {
+  async function refreshAll(autoSelectFirst = false) {
     try {
       const [guardRes, projRes, catRes] = await Promise.all([
         fetch('/api/kdp/guard-status'),
@@ -185,6 +226,9 @@ export default function App() {
       if (projRes.ok) {
         const list: BookProject[] = await projRes.json();
         setProjects(list);
+        if (autoSelectFirst && list.length > 0 && !selectedId) {
+          openProject(list[0]);
+        }
       }
       if (catRes.ok) {
         const catData = await catRes.json();
@@ -201,18 +245,20 @@ export default function App() {
   }
 
   useEffect(() => {
-    void refreshAll();
+    void refreshAll(true);
   }, []);
 
   function openProject(project: BookProject) {
     setSelectedId(project.projectId);
-    setDraft(structuredClone(project));
+    const cloned = structuredClone(project);
+    cloned.storyBible = cloned.storyBible ?? [];
+    setDraft(cloned);
     setKeywordsText((project.metadata.keywords ?? []).join(', '));
     setCategoriesText((project.metadata.categories ?? []).join('\n'));
-    setEditorTab('details');
     setNotice(null);
     setManuscriptText('');
     setManuscriptSelection({ start: 0, end: 0, text: '' });
+    setCoverDims(null);
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
     if (project.assets.manuscriptPath?.trim()) {
@@ -220,16 +266,37 @@ export default function App() {
     }
   }
 
+  async function checkLocalFile(path: string, setter: (info: FileCheckInfo | null) => void) {
+    if (!path.trim()) {
+      setter(null);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/system/file-info?path=${encodeURIComponent(path.trim())}`);
+      if (res.ok) {
+        setter(await res.json());
+      }
+    } catch {
+      setter(null);
+    }
+  }
+
   async function loadManuscriptContent(filePath: string, silent = false) {
     if (!filePath.trim()) {
-      if (!silent) setNotice({ text: 'Attach a .docx, .txt, or .md file first, or start typing below to create a new .docx.' });
+      if (!silent) {
+        setNotice({
+          text: 'Attach a .docx, .txt, or .md file first, or start typing below to create a new .docx.',
+        });
+      }
       return;
     }
     try {
       const res = await fetch(`/api/manuscript?path=${encodeURIComponent(filePath.trim())}`);
       const data = await res.json();
       if (!res.ok) {
-        if (!silent) setNotice({ text: data.error || 'Could not load manuscript into editor.', isError: true });
+        if (!silent) {
+          setNotice({ text: data.error || 'Could not load manuscript into editor.', isError: true });
+        }
         return;
       }
       setManuscriptText(data.content || '');
@@ -272,9 +339,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedDraft),
       }).catch(() => {});
-      setNotice({
-        text: `Saved manuscript (${data.wordCount ?? 0} words) to ${data.filePath}`,
-      });
+      setNotice({ text: `Saved manuscript (${data.wordCount ?? 0} words) to ${data.filePath}` });
     } catch {
       setNotice({ text: 'Local host unavailable while saving manuscript.', isError: true });
     } finally {
@@ -294,7 +359,10 @@ export default function App() {
     if (!draft) return;
     const selected = manuscriptSelection.text.trim();
     if (!selected) {
-      setNotice({ text: 'Highlight a sentence or paragraph in the manuscript editor first.', isError: true });
+      setNotice({
+        text: 'Highlight a sentence or paragraph in the manuscript editor first.',
+        isError: true,
+      });
       return;
     }
 
@@ -347,7 +415,10 @@ export default function App() {
     try {
       const clip = (await navigator.clipboard.readText()).trim();
       if (!clip) {
-        setNotice({ text: 'Clipboard is empty — copy a suggested rewrite from Gemini first.', isError: true });
+        setNotice({
+          text: 'Clipboard is empty — copy a suggested rewrite from Gemini first.',
+          isError: true,
+        });
         return;
       }
       const next =
@@ -355,30 +426,19 @@ export default function App() {
         clip +
         manuscriptText.slice(manuscriptSelection.end);
       setManuscriptText(next);
-      setManuscriptSelection({ start: manuscriptSelection.start, end: manuscriptSelection.start + clip.length, text: '' });
-      setNotice({ text: 'Replaced highlighted passage with clipboard text. Click Save Manuscript (.docx) to keep changes.' });
+      setManuscriptSelection({
+        start: manuscriptSelection.start,
+        end: manuscriptSelection.start + clip.length,
+        text: '',
+      });
+      setNotice({
+        text: 'Replaced highlighted passage with clipboard text. Click Save Manuscript (.docx) to keep changes.',
+      });
     } catch {
-      setNotice({ text: 'Clipboard read blocked — press Ctrl+V directly inside the editor.', isError: true });
-    }
-  }
-
-  const manuscriptWordCount = useMemo(() => {
-    const trimmed = manuscriptText.trim();
-    return trimmed ? trimmed.split(/\s+/).length : 0;
-  }, [manuscriptText]);
-
-  async function checkLocalFile(path: string, setter: (info: FileCheckInfo | null) => void) {
-    if (!path.trim()) {
-      setter(null);
-      return;
-    }
-    try {
-      const res = await fetch(`/api/system/file-info?path=${encodeURIComponent(path.trim())}`);
-      if (res.ok) {
-        setter(await res.json());
-      }
-    } catch {
-      setter(null);
+      setNotice({
+        text: 'Clipboard read blocked — press Ctrl+V directly inside the editor.',
+        isError: true,
+      });
     }
   }
 
@@ -398,6 +458,7 @@ export default function App() {
         const saved: BookProject = await res.json();
         await refreshAll();
         openProject(saved);
+        setEditorTab('details');
         setNotice({ text: `Created local draft "${saved.metadata.title}".` });
       } else {
         const errText = await res.text().catch(() => '');
@@ -562,7 +623,11 @@ export default function App() {
     }
   }
 
-  async function renderGeminiPrompt(promptId: string, projectOverride?: BookProject | null, excerptOverride?: string) {
+  async function renderGeminiPrompt(
+    promptId: string,
+    projectOverride?: BookProject | null,
+    excerptOverride?: string
+  ) {
     const activeProject = projectOverride ?? draft;
     const activeExcerpt = excerptOverride ?? excerptText;
     setSelectedPromptId(promptId);
@@ -629,7 +694,10 @@ export default function App() {
       await navigator.clipboard.writeText(renderedPrompt);
       setNotice({ text: 'Prompt copied to clipboard — ready to paste into Gemini.' });
     } catch {
-      setNotice({ text: 'Select the prompt text above and press Ctrl+C to copy.', isError: true });
+      setNotice({
+        text: 'Select the prompt text above and press Ctrl+C to copy.',
+        isError: true,
+      });
     }
   }
 
@@ -638,6 +706,17 @@ export default function App() {
       void renderGeminiPrompt(selectedPromptId, draft, excerptText);
     }
   }, [editorTab, selectedPromptId]);
+
+  const manuscriptWordCount = useMemo(() => {
+    const trimmed = manuscriptText.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  }, [manuscriptText]);
+
+  const filteredBooks = useMemo(() => {
+    const q = shelfFilter.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((p) => (p.metadata.title || '').toLowerCase().includes(q));
+  }, [projects, shelfFilter]);
 
   const filteredCatalog = useMemo(
     () =>
@@ -654,82 +733,67 @@ export default function App() {
     return Math.max(0, price * rate);
   }, [draft]);
 
+  const authorDisplay = draft
+    ? `${draft.metadata.authorFirstName} ${draft.metadata.authorLastName}`.trim() || 'Author not set'
+    : '';
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+    <div className="studio-root">
+      {/* Top Sanctum Command Ribbon */}
+      <header className="studio-topbar">
+        <div className="topbar-brand">
           <img
             src="/favicon.png"
             alt="DTW Book Publisher emblem"
-            width={44}
-            height={44}
-            style={{ borderRadius: '10px', flexShrink: 0 }}
+            width={28}
+            height={28}
+            style={{ borderRadius: 6 }}
           />
           <div>
-            <h1 className="brand-title">DTW Book Publisher</h1>
-            <p className="brand-subtitle">
-              Local Amazon KDP Uploader &amp; Book Desk — Human Authorship First
-            </p>
+            <div className="topbar-title">DTW Book Publisher</div>
+            <div className="topbar-sub">Amazon KDP Publishing Studio · Human Authorship First</div>
           </div>
         </div>
-        <div className="topbar-actions">
-          <span className={`status-pill ${guard.phase1DomVerified ? '' : 'warn'}`}>
-            {guard.phase1DomVerified ? 'KDP DOM VERIFIED' : 'PHASE 1 RECON PENDING'}
+
+        <div className="topbar-right">
+          <span className="pill amber">
+            HARD STOP: {guard.safeTerminus.toUpperCase()}
           </span>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'paper' : 'dark'))}
-          >
-            {theme === 'dark' ? 'Switch to Paper Light' : 'Switch to Dark Mode'}
-          </button>
+          <span className="pill ok">
+            {guard.phase1DomVerified ? 'KDP ENGINE READY' : 'RECON PENDING'}
+          </span>
+          <div className="theme-pills" role="group" aria-label="Studio Theme">
+            {(['dark', 'gold', 'copper', 'paper'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={`theme-pill ${theme === t ? 'active' : ''}`}
+                onClick={() => setTheme(t)}
+              >
+                {t.charAt(0).toUpperCase() + t.slice(1)}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
-      <section className="guard-banner" aria-label="Safety Hard Stop Guard">
-        <div>
-          <span className="guard-badge">
-            HARD STOP GUARD ACTIVE — Stops at {guard.safeTerminus}
-          </span>
-          <p className="card-meta" style={{ margin: '6px 0 0' }}>
-            Amazon KDP has no sandbox. StopBeforePublish={String(guard.stopBeforePublish)} · DryRun=
-            {String(guard.dryRun)} · Profile stored safely at <code>{guard.userDataDir}</code>
-          </p>
-        </div>
-        {draft && (
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => {
-              setSelectedId(null);
-              setDraft(null);
-              setNotice(null);
-            }}
-          >
-            ← Back to My Books
-          </button>
-        )}
-      </section>
-
-      {notice && (
-        <div className={`toast-bar ${notice.isError ? 'error' : ''}`} role="status">
-          {notice.text}
-        </div>
-      )}
-
-      {!draft ? (
-        <section>
-          <div className="section-header">
-            <h2 className="section-title">My Books ({projects.length})</h2>
-            <div className="topbar-actions">
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={busy}
-                onClick={() => void handleCreateNew(true)}
-              >
-                + Load Sample Test Book
-              </button>
+      {/* 3-Pane Sanctum Studio */}
+      <div className="studio-body">
+        {/* LEFT RAIL — BOOKSHELF */}
+        <aside className="pane">
+          <div className="pane-header">
+            <span className="pane-label">Bookshelf</span>
+            <span className="pill accent">{projects.length}</span>
+          </div>
+          <div className="shelf-controls">
+            <input
+              type="text"
+              className="shelf-filter"
+              placeholder="Filter books..."
+              value={shelfFilter}
+              onChange={(e) => setShelfFilter(e.target.value)}
+            />
+            <div className="shelf-btn-row">
               <button
                 type="button"
                 className="btn-primary"
@@ -738,719 +802,1107 @@ export default function App() {
               >
                 + New Book
               </button>
-            </div>
-          </div>
-
-          {projects.length === 0 ? (
-            <div className="card">
-              <h3 className="card-title">No local book drafts yet</h3>
-              <p className="card-meta">
-                Click <strong>+ New Book</strong> to start a real book or{' '}
-                <strong>+ Load Sample Test Book</strong> to test the full 3-step KDP workflow and
-                Hard-Stop Guard simulation. All drafts stay locally in{' '}
-                <code>{guard.projectsDir}</code>.
-              </p>
-            </div>
-          ) : (
-            <div className="grid-books">
-              {projects.map((book) => (
-                <article key={book.projectId} className="card">
-                  <h3 className="card-title">{book.metadata.title || 'Untitled Book Draft'}</h3>
-                  <p className="card-meta">
-                    {book.format === 'paperback' ? 'Paperback' : 'Kindle eBook'} · £
-                    {Number(book.pricing.listPriceGbp || 0).toFixed(2)} ·{' '}
-                    {book.metadata.authorFirstName || book.metadata.authorLastName
-                      ? `${book.metadata.authorFirstName} ${book.metadata.authorLastName}`.trim()
-                      : 'Author not set'}
-                  </p>
-                  <span className="status-pill">
-                    AI Text: {book.metadata.aiDisclosure?.text || 'None'}
-                  </span>
-                  <div className="card-actions">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => openProject(book)}
-                    >
-                      Open Book
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      disabled={busy}
-                      onClick={() => void handleDeleteProject(book.projectId)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : (
-        <section>
-          <div className="section-header">
-            <h2 className="section-title">
-              {draft.metadata.title || 'Untitled Book Draft'}
-            </h2>
-            <div className="topbar-actions">
               <button
                 type="button"
                 className="btn-secondary"
                 disabled={busy}
-                onClick={() => void handleSaveDraft()}
+                onClick={() => void handleCreateNew(true)}
               >
-                Save Local Draft
+                + Sample
               </button>
+            </div>
+          </div>
+          <div className="pane-scroll">
+            {filteredBooks.length === 0 ? (
+              <p className="editorial-card-sub" style={{ padding: '6px 4px' }}>
+                No local drafts yet. Click <strong>+ New Book</strong> or <strong>+ Sample</strong>{' '}
+                above to begin.
+              </p>
+            ) : (
+              filteredBooks.map((book) => (
+                <button
+                  key={book.projectId}
+                  type="button"
+                  className={`book-row ${selectedId === book.projectId ? 'active' : ''}`}
+                  onClick={() => openProject(book)}
+                >
+                  <span className="book-row-title">
+                    {book.metadata.title || 'Untitled Book Draft'}
+                  </span>
+                  <span className="book-row-meta">
+                    <span>{book.format === 'paperback' ? 'Paperback' : 'Kindle eBook'}</span>
+                    <span>£{Number(book.pricing.listPriceGbp || 0).toFixed(2)}</span>
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
+
+        {/* CENTER WORKSPACE — SANCTUM DESK */}
+        <main className="pane">
+          {!draft ? (
+            <div className="workspace-content">
+              <div className="editorial-card">
+                <h2 className="editorial-card-title">Welcome to DTW Book Publisher</h2>
+                <p className="editorial-card-sub">
+                  Select a book from your Bookshelf on the left, or create a new draft to edit your
+                  manuscript, collaborate with Gemini for cover art and voice-preserving editorial
+                  suggestions, and send your finished book safely to Amazon KDP (always stopping at{' '}
+                  <strong>Save as Draft</strong>).
+                </p>
+                <div className="hero-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={busy}
+                    onClick={() => void handleCreateNew(false)}
+                  >
+                    + Create New Book
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={() => void handleCreateNew(true)}
+                  >
+                    + Load Sample Book
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Panoramic Atmospheric Header */}
+              <div
+                className="sanctum-hero"
+                style={{ backgroundImage: 'url(/sanctum-banner.jpg)' }}
+              >
+                <div className="hero-content">
+                  <h1 className="hero-title">{draft.metadata.title || 'Untitled Book Draft'}</h1>
+                  <div className="pill-row">
+                    <span className="pill accent">
+                      {draft.format === 'paperback' ? 'Paperback' : 'Kindle eBook'}
+                    </span>
+                    <span className="pill">{authorDisplay}</span>
+                    <span className="pill ok">
+                      £{Number(draft.pricing.listPriceGbp || 0).toFixed(2)} · £
+                      {estimatedRoyaltyGbp.toFixed(2)} royalty
+                    </span>
+                    <span className="pill violet">
+                      AI Text: {draft.metadata.aiDisclosure?.text || 'None'}
+                    </span>
+                    {manuscriptWordCount > 0 && (
+                      <span className="pill">{manuscriptWordCount.toLocaleString()} words</span>
+                    )}
+                  </div>
+                </div>
+                <div className="hero-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={() => void handleSaveDraft()}
+                  >
+                    Save Draft
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={busy}
+                    onClick={() => void handleRunPipeline('live')}
+                  >
+                    Send to Amazon KDP (Safe Draft)
+                  </button>
+                </div>
+              </div>
+
+              {/* Sanctum Tab Bar */}
+              <nav className="sanctum-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === 'details'}
+                  className={`sanctum-tab ${editorTab === 'details' ? 'active' : ''}`}
+                  onClick={() => setEditorTab('details')}
+                >
+                  1. Details &amp; AI
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === 'assets'}
+                  className={`sanctum-tab ${editorTab === 'assets' ? 'active' : ''}`}
+                  onClick={() => setEditorTab('assets')}
+                >
+                  2. Manuscript &amp; Cover
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === 'pricing'}
+                  className={`sanctum-tab ${editorTab === 'pricing' ? 'active' : ''}`}
+                  onClick={() => setEditorTab('pricing')}
+                >
+                  3. Pricing &amp; KDP
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === 'gemini'}
+                  className={`sanctum-tab ${editorTab === 'gemini' ? 'active' : ''}`}
+                  onClick={() => setEditorTab('gemini')}
+                >
+                  4. Gemini Partner
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorTab === 'bible'}
+                  className={`sanctum-tab ${editorTab === 'bible' ? 'active' : ''}`}
+                  onClick={() => setEditorTab('bible')}
+                >
+                  5. Story Bible ({draft.storyBible?.length ?? 0})
+                </button>
+              </nav>
+
+              {/* Tab Content */}
+              <div className="workspace-content">
+                {notice && (
+                  <div className={`notice-bar ${notice.isError ? 'error' : ''}`} role="status">
+                    {notice.text}
+                  </div>
+                )}
+
+                {editorTab === 'details' && (
+                  <div className="editorial-card">
+                    <h2 className="editorial-card-title">Book Metadata &amp; KDP AI Disclosure</h2>
+                    <p className="editorial-card-sub">
+                      Core title, author, listing blurb, keywords, and Amazon KDP&apos;s mandatory
+                      AI-generated content declaration.
+                    </p>
+                    <div className="grid-form">
+                      <div className="field">
+                        <label htmlFor="fmt">Format</label>
+                        <select
+                          id="fmt"
+                          value={draft.format}
+                          onChange={(e) => setDraft({ ...draft, format: e.target.value })}
+                        >
+                          <option value="ebook">Kindle eBook</option>
+                          <option value="paperback">Paperback</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="lang">Language</label>
+                        <input
+                          id="lang"
+                          value={draft.metadata.language}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, language: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="title">Book Title</label>
+                        <input
+                          id="title"
+                          value={draft.metadata.title}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, title: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="subtitle">Subtitle (Optional)</label>
+                        <input
+                          id="subtitle"
+                          value={draft.metadata.subtitle}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, subtitle: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="author-first">Author First Name</label>
+                        <input
+                          id="author-first"
+                          placeholder="First name"
+                          value={draft.metadata.authorFirstName}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, authorFirstName: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="author-last">Author Last Name</label>
+                        <input
+                          id="author-last"
+                          placeholder="Last name"
+                          value={draft.metadata.authorLastName}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, authorLastName: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="blurb">Book Description / Blurb</label>
+                        <textarea
+                          id="blurb"
+                          value={draft.metadata.descriptionHtml}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: { ...draft.metadata, descriptionHtml: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="keywords">Keywords (up to 7, comma-separated)</label>
+                        <input
+                          id="keywords"
+                          value={keywordsText}
+                          onChange={(e) => setKeywordsText(e.target.value)}
+                          placeholder="cozy mystery, british coast, village detective"
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="categories">Categories (up to 3, one per line)</label>
+                        <textarea
+                          id="categories"
+                          value={categoriesText}
+                          onChange={(e) => setCategoriesText(e.target.value)}
+                          placeholder="Fiction > Mystery & Detective > Cozy"
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="ai-text">AI Disclosure — Text</label>
+                        <select
+                          id="ai-text"
+                          value={draft.metadata.aiDisclosure.text}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: {
+                                ...draft.metadata,
+                                aiDisclosure: {
+                                  ...draft.metadata.aiDisclosure,
+                                  text: e.target.value,
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <option value="None">None (100% Human Written)</option>
+                          <option value="AI-Assisted">AI-Assisted (Editorial suggestions)</option>
+                          <option value="AI-Generated">AI-Generated</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="ai-images">AI Disclosure — Cover / Images</label>
+                        <select
+                          id="ai-images"
+                          value={draft.metadata.aiDisclosure.images}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: {
+                                ...draft.metadata,
+                                aiDisclosure: {
+                                  ...draft.metadata.aiDisclosure,
+                                  images: e.target.value,
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <option value="None">None</option>
+                          <option value="AI-Assisted">AI-Assisted</option>
+                          <option value="AI-Generated">AI-Generated</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="ai-trans">AI Disclosure — Translations</label>
+                        <select
+                          id="ai-trans"
+                          value={draft.metadata.aiDisclosure.translations}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              metadata: {
+                                ...draft.metadata,
+                                aiDisclosure: {
+                                  ...draft.metadata.aiDisclosure,
+                                  translations: e.target.value,
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <option value="None">None</option>
+                          <option value="AI-Assisted">AI-Assisted</option>
+                          <option value="AI-Generated">AI-Generated</option>
+                        </select>
+                      </div>
+                      <div className="field full">
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={draft.metadata.adultContent}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                metadata: { ...draft.metadata, adultContent: e.target.checked },
+                              })
+                            }
+                          />
+                          Contains sexually explicit or adult-only content
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'assets' && (
+                  <>
+                    <div className="editorial-card">
+                      <h2 className="editorial-card-title">Attached Files (Manuscript &amp; Cover)</h2>
+                      <p className="editorial-card-sub">
+                        Attach local files from disk — cover thumbnails render immediately in the
+                        right-hand Cover Inspector.
+                      </p>
+                      <div className="grid-form">
+                        <div className="field full">
+                          <label htmlFor="manuscript-path">
+                            Manuscript File (.docx, .txt, .md, .epub, .pdf)
+                          </label>
+                          <div className="file-row">
+                            <input
+                              id="manuscript-path"
+                              value={draft.assets.manuscriptPath}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDraft({
+                                  ...draft,
+                                  assets: { ...draft.assets, manuscriptPath: val },
+                                });
+                                void checkLocalFile(val, setManuscriptInfo);
+                              }}
+                              placeholder="C:\Users\...\Documents\MyBook.docx"
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => void handleBrowseFile('manuscript')}
+                            >
+                              Browse...
+                            </button>
+                          </div>
+                          {manuscriptInfo && (
+                            <span className="editorial-card-sub" style={{ margin: '4px 0 0' }}>
+                              {manuscriptInfo.exists
+                                ? `Verified on disk: ${manuscriptInfo.fileName} (${Math.max(1, Math.round(manuscriptInfo.sizeBytes / 1024))} KB)`
+                                : 'File not found at that path yet.'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="field full">
+                          <label htmlFor="cover-path">Cover Image (.jpg, .png, .webp)</label>
+                          <div className="file-row">
+                            <input
+                              id="cover-path"
+                              value={draft.assets.coverPath}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCoverDims(null);
+                                setDraft({ ...draft, assets: { ...draft.assets, coverPath: val } });
+                                void checkLocalFile(val, setCoverInfo);
+                              }}
+                              placeholder="C:\Users\...\Pictures\Cover.jpg"
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => void handleBrowseFile('cover')}
+                            >
+                              Browse...
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => {
+                                setCatalogFilter('Cover Art');
+                                setSelectedPromptId('cover-concept-main');
+                                setEditorTab('gemini');
+                              }}
+                            >
+                              Generate in Gemini →
+                            </button>
+                          </div>
+                          {coverInfo && (
+                            <span className="editorial-card-sub" style={{ margin: '4px 0 0' }}>
+                              {coverInfo.exists
+                                ? `Verified on disk: ${coverInfo.fileName} (${Math.max(1, Math.round(coverInfo.sizeBytes / 1024))} KB${coverDims ? ` · ${coverDims.w}×${coverDims.h}px` : ''})`
+                                : 'Cover image not found at that path yet.'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="field full">
+                          <label className="checkbox-row">
+                            <input
+                              type="checkbox"
+                              checked={draft.assets.enableDrm}
+                              onChange={(e) =>
+                                setDraft({
+                                  ...draft,
+                                  assets: { ...draft.assets, enableDrm: e.target.checked },
+                                })
+                              }
+                            />
+                            Enable Digital Rights Management (DRM) on Kindle eBook
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* In-App Manuscript Editor + Inline Rewrite Bar */}
+                    <div className="editorial-card">
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          marginBottom: 8,
+                        }}
+                      >
+                        <div>
+                          <h2 className="editorial-card-title">
+                            In-App Manuscript Editor (.docx / .txt)
+                          </h2>
+                          <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                            Write or edit directly here and save to a KDP-ready Word{' '}
+                            <code>.docx</code> ({manuscriptWordCount.toLocaleString()} words).
+                          </p>
+                        </div>
+                        <div className="hero-actions">
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={busy || !draft.assets.manuscriptPath.trim()}
+                            onClick={() => void loadManuscriptContent(draft.assets.manuscriptPath)}
+                          >
+                            Load Attached File
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={busy}
+                            onClick={() => void handleSaveManuscript()}
+                          >
+                            Save Manuscript (.docx)
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        className={`inline-assist-bar ${manuscriptSelection.text.trim() ? 'active' : ''}`}
+                      >
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>
+                          {manuscriptSelection.text.trim()
+                            ? `Selected ${manuscriptSelection.text.trim().split(/\s+/).length} word(s) — Ask Gemini:`
+                            : 'Highlight any sentence or paragraph below for inline Gemini rewrite & continuity help.'}
+                        </span>
+                        <div className="hero-actions">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={busy || !manuscriptSelection.text.trim()}
+                            onClick={() => void handleInlineAssist('rewrite')}
+                          >
+                            Help Me Rewrite This Part
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={busy || !manuscriptSelection.text.trim()}
+                            onClick={() => void handleInlineAssist('continuity')}
+                          >
+                            Check Continuity
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={busy || !manuscriptSelection.text.trim()}
+                            onClick={() => void handleInlineAssist('flow')}
+                          >
+                            Tighten Flow
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            disabled={busy || !manuscriptSelection.text.trim()}
+                            onClick={() => void handlePasteRewriteIntoSelection()}
+                          >
+                            Paste Rewrite Here
+                          </button>
+                        </div>
+                      </div>
+
+                      <textarea
+                        className="manuscript-textarea"
+                        value={manuscriptText}
+                        onChange={(e) => setManuscriptText(e.target.value)}
+                        onSelect={handleManuscriptSelect}
+                        onKeyUp={handleManuscriptSelect}
+                        onMouseUp={handleManuscriptSelect}
+                        placeholder="Write or load your .docx / .txt manuscript here. Highlight any passage and click 'Help Me Rewrite This Part' to get voice-preserving options in Gemini..."
+                      />
+                    </div>
+                  </>
+                )}
+
+                {editorTab === 'pricing' && (
+                  <div className="editorial-card">
+                    <h2 className="editorial-card-title">Pricing, Royalties &amp; Amazon KDP Run</h2>
+                    <p className="editorial-card-sub">
+                      Amazon KDP has no sandbox. Automated runs always stop safely at{' '}
+                      <strong>Save as Draft</strong> and leave Chrome open for your visual review.
+                    </p>
+                    <div className="grid-form">
+                      <div className="field">
+                        <label htmlFor="marketplace">Primary Marketplace</label>
+                        <select
+                          id="marketplace"
+                          value={draft.pricing.marketplace}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              pricing: { ...draft.pricing, marketplace: e.target.value },
+                            })
+                          }
+                        >
+                          <option value="amazon.co.uk">Amazon.co.uk (UK)</option>
+                          <option value="amazon.com">Amazon.com (US)</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="royalty">Royalty Plan</label>
+                        <select
+                          id="royalty"
+                          value={draft.pricing.royaltyPlan}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              pricing: { ...draft.pricing, royaltyPlan: e.target.value },
+                            })
+                          }
+                        >
+                          <option value="70">70% Royalty (£1.99–£9.99)</option>
+                          <option value="35">35% Royalty</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="price">List Price (£ GBP)</label>
+                        <input
+                          id="price"
+                          type="number"
+                          step="0.01"
+                          min="0.99"
+                          value={draft.pricing.listPriceGbp}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              pricing: {
+                                ...draft.pricing,
+                                listPriceGbp: Number.parseFloat(e.target.value) || 0,
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field full">
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={draft.pricing.enrollKdpSelect}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                pricing: { ...draft.pricing, enrollKdpSelect: e.target.checked },
+                              })
+                            }
+                          />
+                          Enroll in KDP Select (90-day Kindle exclusivity)
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="royalty-box">
+                      <div>
+                        <strong>Estimated Royalty per Sale</strong>
+                        <p className="editorial-card-sub" style={{ margin: '2px 0 0' }}>
+                          {draft.pricing.royaltyPlan}% plan on {draft.pricing.marketplace} (before
+                          small delivery fee on 70% eBook downloads)
+                        </p>
+                      </div>
+                      <div className="royalty-value">£{estimatedRoyaltyGbp.toFixed(2)}</div>
+                    </div>
+
+                    <div className="hero-actions" style={{ marginTop: 18 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={busy}
+                        onClick={() => void handleRunPipeline('live')}
+                      >
+                        Send Book to Amazon KDP (Open Chrome &amp; Fill Draft)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleInspectKdpDom()}
+                      >
+                        Open KDP Bookshelf &amp; Inspect Selectors
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleRunPipeline('simulate')}
+                      >
+                        Offline Check (No Browser)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'gemini' && (
+                  <div className="editorial-card">
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <div>
+                        <h2 className="editorial-card-title">
+                          Gemini Browser Partner (gemini.google.com)
+                        </h2>
+                        <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                          Curated warmups, voice-preserving editorial checks, and Amazon KDP cover
+                          art prompts — pre-filled with your book.
+                        </p>
+                      </div>
+                      <div className="theme-pills">
+                        {(['All', 'Warmup', 'Editorial', 'Cover Art'] as const).map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            className={`theme-pill ${catalogFilter === cat ? 'active' : ''}`}
+                            onClick={() => setCatalogFilter(cat)}
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="catalog-grid">
+                      {filteredCatalog.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`catalog-card ${selectedPromptId === item.id ? 'selected' : ''}`}
+                          onClick={() => void renderGeminiPrompt(item.id)}
+                        >
+                          <span className="pill violet" style={{ alignSelf: 'flex-start' }}>
+                            {item.category}
+                          </span>
+                          <span className="catalog-card-title">{item.title}</span>
+                          <span className="catalog-card-summary">{item.summary}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid-form">
+                      <div className="field full">
+                        <label htmlFor="gemini-excerpt">
+                          Chapter Excerpt or Cover Scene Notes (Optional)
+                        </label>
+                        <textarea
+                          id="gemini-excerpt"
+                          value={excerptText}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setExcerptText(next);
+                            void renderGeminiPrompt(selectedPromptId, draft, next);
+                          }}
+                          placeholder="Paste a chapter excerpt for continuity feedback, or describe the scene/mood you want Gemini to paint for your cover..."
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="gemini-rendered">Ready-to-Send Prompt for Gemini</label>
+                        <textarea
+                          id="gemini-rendered"
+                          style={{ minHeight: 180 }}
+                          value={renderedPrompt}
+                          onChange={(e) => setRenderedPrompt(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="hero-actions" style={{ marginTop: 14 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={busy || !renderedPrompt.trim()}
+                        onClick={() => void handleOpenGeminiPartner()}
+                      >
+                        Open Gemini (gemini.google.com) &amp; Prefill Prompt
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!renderedPrompt.trim()}
+                        onClick={() => void handleCopyPrompt()}
+                      >
+                        Copy Prompt
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'bible' && (
+                  <>
+                    <div className="editorial-card">
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          marginBottom: 12,
+                        }}
+                      >
+                        <div>
+                          <h2 className="editorial-card-title">
+                            Story Bible — Characters, Locations &amp; Continuity
+                          </h2>
+                          <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                            Every entry here is automatically included when you ask Gemini for
+                            continuity checks or inline rewrites.
+                          </p>
+                        </div>
+                        <div className="theme-pills">
+                          {(['All', 'Character', 'Location', 'Plot Thread'] as const).map((k) => (
+                            <button
+                              key={k}
+                              type="button"
+                              className={`theme-pill ${bibleFilter === k ? 'active' : ''}`}
+                              onClick={() => setBibleFilter(k)}
+                            >
+                              {k}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        className="shelf-filter"
+                        style={{ marginBottom: 12 }}
+                        placeholder="Search characters, roles, locations, continuity notes..."
+                        value={bibleSearch}
+                        onChange={(e) => setBibleSearch(e.target.value)}
+                      />
+
+                      <div className="catalog-grid">
+                        {(draft.storyBible ?? [])
+                          .filter((entry) => bibleFilter === 'All' || entry.kind === bibleFilter)
+                          .filter((entry) => {
+                            const q = bibleSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return `${entry.name} ${entry.role} ${entry.disposition} ${entry.notes}`
+                              .toLowerCase()
+                              .includes(q);
+                          })
+                          .map((entry) => (
+                            <div key={entry.id} className="catalog-card" style={{ cursor: 'default' }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                }}
+                              >
+                                <span
+                                  className={`pill ${entry.kind === 'Character' ? 'ok' : entry.kind === 'Location' ? 'amber' : 'violet'}`}
+                                >
+                                  {entry.kind}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn-danger"
+                                  style={{ padding: '2px 8px' }}
+                                  onClick={() =>
+                                    setDraft({
+                                      ...draft,
+                                      storyBible: (draft.storyBible ?? []).filter(
+                                        (e) => e.id !== entry.id
+                                      ),
+                                    })
+                                  }
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                              <span className="catalog-card-title">{entry.name}</span>
+                              {entry.role && (
+                                <span className="editorial-card-sub" style={{ margin: 0 }}>
+                                  {entry.role}
+                                </span>
+                              )}
+                              {entry.disposition && (
+                                <span className="catalog-card-summary">{entry.disposition}</span>
+                              )}
+                              {entry.notes && (
+                                <span
+                                  className="catalog-card-summary"
+                                  style={{ color: 'var(--text-primary)' }}
+                                >
+                                  {entry.notes}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+
+                    <div className="editorial-card">
+                      <h2 className="editorial-card-title">Add Story Bible Entry</h2>
+                      <div className="grid-form">
+                        <div className="field">
+                          <label htmlFor="sb-kind">Category</label>
+                          <select
+                            id="sb-kind"
+                            value={newBibleEntry.kind}
+                            onChange={(e) =>
+                              setNewBibleEntry({ ...newBibleEntry, kind: e.target.value })
+                            }
+                          >
+                            <option value="Character">Character</option>
+                            <option value="Location">Location</option>
+                            <option value="Plot Thread">Plot Thread</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="sb-name">Name</label>
+                          <input
+                            id="sb-name"
+                            placeholder="e.g. Inspector Hargrave"
+                            value={newBibleEntry.name}
+                            onChange={(e) =>
+                              setNewBibleEntry({ ...newBibleEntry, name: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="sb-role">Role / Significance</label>
+                          <input
+                            id="sb-role"
+                            placeholder="e.g. Retired Detective"
+                            value={newBibleEntry.role}
+                            onChange={(e) =>
+                              setNewBibleEntry({ ...newBibleEntry, role: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="sb-disp">Traits / Disposition</label>
+                          <input
+                            id="sb-disp"
+                            placeholder="e.g. Dry-witted, patient, hates shortcuts"
+                            value={newBibleEntry.disposition}
+                            onChange={(e) =>
+                              setNewBibleEntry({ ...newBibleEntry, disposition: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field full">
+                          <label htmlFor="sb-notes">Continuity Notes &amp; Key Facts</label>
+                          <textarea
+                            id="sb-notes"
+                            placeholder="Key facts, timeline anchors, relationships, or details Gemini should verify..."
+                            value={newBibleEntry.notes}
+                            onChange={(e) =>
+                              setNewBibleEntry({ ...newBibleEntry, notes: e.target.value })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="hero-actions" style={{ marginTop: 12 }}>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={!newBibleEntry.name.trim()}
+                          onClick={() => {
+                            const entry: StoryBibleEntry = {
+                              id: crypto.randomUUID(),
+                              kind: newBibleEntry.kind,
+                              name: newBibleEntry.name.trim(),
+                              role: newBibleEntry.role.trim(),
+                              disposition: newBibleEntry.disposition.trim(),
+                              notes: newBibleEntry.notes.trim(),
+                            };
+                            setDraft({
+                              ...draft,
+                              storyBible: [...(draft.storyBible ?? []), entry],
+                            });
+                            setNewBibleEntry({
+                              kind: newBibleEntry.kind,
+                              name: '',
+                              role: '',
+                              disposition: '',
+                              notes: '',
+                            });
+                            setNotice({
+                              text: `Added "${entry.name}" to Story Bible. Click Save Draft to persist.`,
+                            });
+                          }}
+                        >
+                          + Add to Story Bible
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </main>
+
+        {/* RIGHT INSPECTOR — LIVE COVER, READINESS & PLAYWRIGHT LOG */}
+        <aside className="pane inspector-pane">
+          <div className="pane-header">
+            <span className="pane-label">Cover &amp; KDP Status</span>
+            {draft && (
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-danger"
                 disabled={busy}
-                onClick={() => void handleRunPipeline('live')}
+                onClick={() => void handleDeleteProject(draft.projectId)}
               >
-                Send Book to Amazon KDP (Safe Draft)
+                Delete Book
               </button>
-            </div>
+            )}
           </div>
-
-          <div className="tab-bar" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={editorTab === 'details'}
-              className={`tab-btn ${editorTab === 'details' ? 'active' : ''}`}
-              onClick={() => setEditorTab('details')}
-            >
-              1. Details &amp; AI Disclosure
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={editorTab === 'assets'}
-              className={`tab-btn ${editorTab === 'assets' ? 'active' : ''}`}
-              onClick={() => setEditorTab('assets')}
-            >
-              2. Manuscript &amp; Cover
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={editorTab === 'pricing'}
-              className={`tab-btn ${editorTab === 'pricing' ? 'active' : ''}`}
-              onClick={() => setEditorTab('pricing')}
-            >
-              3. Pricing &amp; Safe KDP Run
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={editorTab === 'gemini'}
-              className={`tab-btn ${editorTab === 'gemini' ? 'active' : ''}`}
-              onClick={() => setEditorTab('gemini')}
-            >
-              4. Gemini Partner (Images &amp; Editorial)
-            </button>
-          </div>
-
-          {editorTab === 'details' && (
-            <div className="card grid-form">
-              <div className="field">
-                <label htmlFor="fmt">Format</label>
-                <select
-                  id="fmt"
-                  value={draft.format}
-                  onChange={(e) => setDraft({ ...draft, format: e.target.value })}
-                >
-                  <option value="ebook">Kindle eBook</option>
-                  <option value="paperback">Paperback</option>
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="lang">Language</label>
-                <input
-                  id="lang"
-                  value={draft.metadata.language}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, language: e.target.value },
-                    })
-                  }
+          <div className="pane-scroll">
+            <div className="cover-stage">
+              {draft && coverInfo?.exists && draft.assets.coverPath.trim() ? (
+                <img
+                  className="cover-img"
+                  src={`/api/system/image-preview?path=${encodeURIComponent(draft.assets.coverPath.trim())}`}
+                  alt="Book cover preview"
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    setCoverDims({ w: img.naturalWidth, h: img.naturalHeight });
+                  }}
                 />
-              </div>
-              <div className="field full">
-                <label htmlFor="title">Book Title</label>
-                <input
-                  id="title"
-                  value={draft.metadata.title}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, title: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <div className="field full">
-                <label htmlFor="subtitle">Subtitle (Optional)</label>
-                <input
-                  id="subtitle"
-                  value={draft.metadata.subtitle}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, subtitle: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="author-first">Author First Name</label>
-                <input
-                  id="author-first"
-                  value={draft.metadata.authorFirstName}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, authorFirstName: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="author-last">Author Last Name</label>
-                <input
-                  id="author-last"
-                  value={draft.metadata.authorLastName}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, authorLastName: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <div className="field full">
-                <label htmlFor="blurb">Book Description / Blurb (HTML or plain text)</label>
-                <textarea
-                  id="blurb"
-                  value={draft.metadata.descriptionHtml}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: { ...draft.metadata, descriptionHtml: e.target.value },
-                    })
-                  }
-                />
-              </div>
-              <div className="field full">
-                <label htmlFor="keywords">Keywords (up to 7, comma-separated)</label>
-                <input
-                  id="keywords"
-                  value={keywordsText}
-                  onChange={(e) => setKeywordsText(e.target.value)}
-                  placeholder="cozy mystery, british coast, village detective"
-                />
-              </div>
-              <div className="field full">
-                <label htmlFor="categories">Categories (up to 3, one per line)</label>
-                <textarea
-                  id="categories"
-                  value={categoriesText}
-                  onChange={(e) => setCategoriesText(e.target.value)}
-                  placeholder="Fiction > Mystery & Detective > Cozy"
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="ai-text">KDP AI Disclosure — Text</label>
-                <select
-                  id="ai-text"
-                  value={draft.metadata.aiDisclosure.text}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: {
-                        ...draft.metadata,
-                        aiDisclosure: { ...draft.metadata.aiDisclosure, text: e.target.value },
-                      },
-                    })
-                  }
-                >
-                  <option value="None">None (100% Human Written)</option>
-                  <option value="AI-Assisted">AI-Assisted (Editorial suggestions only)</option>
-                  <option value="AI-Generated">AI-Generated</option>
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="ai-images">KDP AI Disclosure — Cover / Images</label>
-                <select
-                  id="ai-images"
-                  value={draft.metadata.aiDisclosure.images}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: {
-                        ...draft.metadata,
-                        aiDisclosure: { ...draft.metadata.aiDisclosure, images: e.target.value },
-                      },
-                    })
-                  }
-                >
-                  <option value="None">None</option>
-                  <option value="AI-Assisted">AI-Assisted</option>
-                  <option value="AI-Generated">AI-Generated</option>
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="ai-trans">KDP AI Disclosure — Translations</label>
-                <select
-                  id="ai-trans"
-                  value={draft.metadata.aiDisclosure.translations}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      metadata: {
-                        ...draft.metadata,
-                        aiDisclosure: {
-                          ...draft.metadata.aiDisclosure,
-                          translations: e.target.value,
-                        },
-                      },
-                    })
-                  }
-                >
-                  <option value="None">None</option>
-                  <option value="AI-Assisted">AI-Assisted</option>
-                  <option value="AI-Generated">AI-Generated</option>
-                </select>
-              </div>
-              <div className="field full">
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={draft.metadata.adultContent}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        metadata: { ...draft.metadata, adultContent: e.target.checked },
-                      })
-                    }
-                  />
-                  Contains sexually explicit or adult-only content
-                </label>
-              </div>
-            </div>
-          )}
-
-          {editorTab === 'assets' && (
-            <div className="card grid-form">
-              <div className="field full">
-                <label htmlFor="manuscript-path">Manuscript File (.docx, .epub, .rtf, .pdf)</label>
-                <div className="file-row">
-                  <input
-                    id="manuscript-path"
-                    value={draft.assets.manuscriptPath}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDraft({ ...draft, assets: { ...draft.assets, manuscriptPath: val } });
-                      void checkLocalFile(val, setManuscriptInfo);
-                    }}
-                    placeholder="C:\Users\...\Documents\MyBook.docx"
-                  />
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void handleBrowseFile('manuscript')}
-                  >
-                    Browse...
-                  </button>
-                </div>
-                {manuscriptInfo && (
-                  <p className="card-meta" style={{ marginTop: 4 }}>
-                    {manuscriptInfo.exists
-                      ? `Verified on disk: ${manuscriptInfo.fileName} (${Math.max(1, Math.round(manuscriptInfo.sizeBytes / 1024))} KB)`
-                      : 'File not found at that path yet.'}
-                  </p>
-                )}
-              </div>
-
-              <div className="field full">
-                <label htmlFor="cover-path">Cover Image (.jpg, .png, .webp)</label>
-                <div className="file-row">
-                  <input
-                    id="cover-path"
-                    value={draft.assets.coverPath}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCoverDims(null);
-                      setDraft({ ...draft, assets: { ...draft.assets, coverPath: val } });
-                      void checkLocalFile(val, setCoverInfo);
-                    }}
-                    placeholder="C:\Users\...\Pictures\Cover.jpg"
-                  />
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void handleBrowseFile('cover')}
-                  >
-                    Browse...
-                  </button>
-                </div>
-                {coverInfo && (
-                  <p className="card-meta" style={{ marginTop: 4 }}>
-                    {coverInfo.exists
-                      ? `Verified on disk: ${coverInfo.fileName} (${Math.max(1, Math.round(coverInfo.sizeBytes / 1024))} KB${coverDims ? ` · ${coverDims.w}×${coverDims.h}px` : ''})`
-                      : 'Cover image not found at that path yet.'}
-                  </p>
-                )}
-                <div className="cover-preview-wrap">
-                  {coverInfo?.exists && draft.assets.coverPath.trim() && (
-                    <img
-                      className="cover-preview"
-                      src={`/api/system/image-preview?path=${encodeURIComponent(draft.assets.coverPath.trim())}`}
-                      alt="Selected book cover preview"
-                      onLoad={(e) => {
-                        const img = e.currentTarget;
-                        setCoverDims({ w: img.naturalWidth, h: img.naturalHeight });
-                      }}
-                    />
-                  )}
-                  <div style={{ flex: '1 1 260px' }}>
-                    <p className="card-meta" style={{ marginBottom: 10 }}>
-                      Need bespoke cover artwork generated from your story blurb and title? Launch
-                      the built-in <strong>Gemini Image Partner</strong> (<code>gemini.google.com</code>)
-                      with pre-warmed Amazon KDP cover prompts.
-                    </p>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => {
-                        setCatalogFilter('Cover Art');
-                        setSelectedPromptId('cover-concept-main');
-                        setEditorTab('gemini');
-                      }}
-                    >
-                      Open Gemini Cover Art Prompts →
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="field full">
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={draft.assets.enableDrm}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        assets: { ...draft.assets, enableDrm: e.target.checked },
-                      })
-                    }
-                  />
-                  Enable Digital Rights Management (DRM) on Kindle eBook
-                </label>
-              </div>
-
-              <div className="field full editor-section">
-                <div className="section-header" style={{ margin: '0 0 8px' }}>
-                  <div>
-                    <h3 className="card-title">In-App Manuscript Editor (.docx / .txt)</h3>
-                    <p className="card-meta" style={{ marginBottom: 0 }}>
-                      Edit your manuscript directly and save back to a KDP-ready Word{' '}
-                      <code>.docx</code> file ({manuscriptWordCount.toLocaleString()} words).
-                    </p>
-                  </div>
-                  <div className="topbar-actions">
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={busy || !draft.assets.manuscriptPath.trim()}
-                      onClick={() => void loadManuscriptContent(draft.assets.manuscriptPath)}
-                    >
-                      Load Attached File
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={busy}
-                      onClick={() => void handleSaveManuscript()}
-                    >
-                      Save Manuscript (.docx)
-                    </button>
-                  </div>
-                </div>
-
-                <div className={`inline-assist-bar ${manuscriptSelection.text.trim() ? 'active' : ''}`}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    {manuscriptSelection.text.trim()
-                      ? `Selected ${manuscriptSelection.text.trim().split(/\s+/).length} word(s) — Ask Gemini:`
-                      : 'Highlight any sentence or paragraph below to trigger inline Gemini rewrite & editorial suggestions.'}
+              ) : (
+                <div className="cover-placeholder">
+                  <span className="pill accent" style={{ alignSelf: 'center' }}>
+                    {draft?.format === 'paperback' ? 'PAPERBACK' : 'KINDLE EBOOK'}
                   </span>
-                  <div className="topbar-actions">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={busy || !manuscriptSelection.text.trim()}
-                      onClick={() => void handleInlineAssist('rewrite')}
-                    >
-                      Help Me Rewrite This Part
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={busy || !manuscriptSelection.text.trim()}
-                      onClick={() => void handleInlineAssist('continuity')}
-                    >
-                      Check Continuity
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={busy || !manuscriptSelection.text.trim()}
-                      onClick={() => void handleInlineAssist('flow')}
-                    >
-                      Tighten Flow &amp; Dialogue
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={busy || !manuscriptSelection.text.trim()}
-                      onClick={() => void handlePasteRewriteIntoSelection()}
-                    >
-                      Paste Rewrite Here
-                    </button>
+                  <div className="cover-placeholder-title">
+                    {draft?.metadata.title || 'Your Book Title'}
+                  </div>
+                  <div className="cover-placeholder-author">
+                    {draft ? authorDisplay : 'DTW Book Publisher'}
                   </div>
                 </div>
-
-                <textarea
-                  className="manuscript-textarea"
-                  value={manuscriptText}
-                  onChange={(e) => setManuscriptText(e.target.value)}
-                  onSelect={handleManuscriptSelect}
-                  onKeyUp={handleManuscriptSelect}
-                  onMouseUp={handleManuscriptSelect}
-                  placeholder="Write or load your .docx / .txt manuscript here. Highlight any passage and click 'Help Me Rewrite This Part' to get voice-preserving options in Gemini..."
-                />
-              </div>
+              )}
+              {coverDims && (
+                <span className="editorial-card-sub" style={{ margin: '8px 0 0' }}>
+                  {coverDims.w} × {coverDims.h} px
+                </span>
+              )}
             </div>
-          )}
 
-          {editorTab === 'pricing' && (
-            <div className="card">
-              <div className="grid-form">
-                <div className="field">
-                  <label htmlFor="marketplace">Primary Marketplace</label>
-                  <select
-                    id="marketplace"
-                    value={draft.pricing.marketplace}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        pricing: { ...draft.pricing, marketplace: e.target.value },
-                      })
+            {draft && (
+              <div className="checklist">
+                <div className="check-item">
+                  <span>Title &amp; Author</span>
+                  <span
+                    className={
+                      draft.metadata.title.trim() && draft.metadata.authorLastName.trim()
+                        ? 'check-ok'
+                        : 'check-pending'
                     }
                   >
-                    <option value="amazon.co.uk">Amazon.co.uk (UK)</option>
-                    <option value="amazon.com">Amazon.com (US)</option>
-                  </select>
+                    {draft.metadata.title.trim() && draft.metadata.authorLastName.trim()
+                      ? 'READY'
+                      : 'PENDING'}
+                  </span>
                 </div>
-                <div className="field">
-                  <label htmlFor="royalty">Royalty Plan</label>
-                  <select
-                    id="royalty"
-                    value={draft.pricing.royaltyPlan}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        pricing: { ...draft.pricing, royaltyPlan: e.target.value },
-                      })
-                    }
-                  >
-                    <option value="70">70% Royalty (recommended £1.99–£9.99)</option>
-                    <option value="35">35% Royalty</option>
-                  </select>
+                <div className="check-item">
+                  <span>Manuscript File</span>
+                  <span className={manuscriptInfo?.exists ? 'check-ok' : 'check-pending'}>
+                    {manuscriptInfo?.exists ? 'ATTACHED' : 'MISSING'}
+                  </span>
                 </div>
-                <div className="field">
-                  <label htmlFor="price">List Price (£ GBP)</label>
-                  <input
-                    id="price"
-                    type="number"
-                    step="0.01"
-                    min="0.99"
-                    value={draft.pricing.listPriceGbp}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        pricing: {
-                          ...draft.pricing,
-                          listPriceGbp: Number.parseFloat(e.target.value) || 0,
-                        },
-                      })
-                    }
-                  />
+                <div className="check-item">
+                  <span>Cover Artwork</span>
+                  <span className={coverInfo?.exists ? 'check-ok' : 'check-pending'}>
+                    {coverInfo?.exists ? 'ATTACHED' : 'MISSING'}
+                  </span>
+                </div>
+                <div className="check-item">
+                  <span>KDP Hard-Stop Guard</span>
+                  <span className="check-ok">ACTIVE</span>
                 </div>
               </div>
+            )}
 
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={draft.pricing.enrollKdpSelect}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      pricing: { ...draft.pricing, enrollKdpSelect: e.target.checked },
-                    })
-                  }
-                />
-                Enroll in KDP Select (90-day Kindle exclusivity)
-              </label>
-
-              <div className="royalty-box">
-                <div>
-                  <strong>Estimated Royalty per Sale</strong>
-                  <p className="card-meta" style={{ margin: '4px 0 0' }}>
-                    {draft.pricing.royaltyPlan}% plan on {draft.pricing.marketplace} (before small
-                    delivery fee on 70% eBook downloads)
-                  </p>
-                </div>
-                <div className="royalty-value">£{estimatedRoyaltyGbp.toFixed(2)}</div>
-              </div>
-
-              <div className="card-actions" style={{ marginTop: 20 }}>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={busy}
-                  onClick={() => void handleRunPipeline('live')}
-                >
-                  Send Book to Amazon KDP (Open Chrome &amp; Fill Draft)
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy}
-                  onClick={() => void handleInspectKdpDom()}
-                >
-                  Open KDP Bookshelf &amp; Inspect Selectors
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy}
-                  onClick={() => void handleRunPipeline('simulate')}
-                >
-                  Offline Check (No Browser)
-                </button>
-              </div>
+            <div className="pane-label" style={{ margin: '8px 0 6px' }}>
+              Playwright / Guard Log
             </div>
-          )}
-
-          {editorTab === 'gemini' && (
-            <div className="card">
-              <div className="section-header" style={{ marginTop: 0 }}>
-                <div>
-                  <h3 className="card-title">Gemini Browser Partner (gemini.google.com)</h3>
-                  <p className="card-meta" style={{ marginBottom: 0 }}>
-                    Curated warmups, advisory editorial checks (never ghostwriting), and Amazon KDP
-                    cover art prompts — pre-filled with <strong>{draft.metadata.title || 'your book'}</strong>.
-                  </p>
+            <div className="log-box">
+              {logs.map((entry, idx) => (
+                <div key={idx} className={`log-line ${entry.isGuardEvent ? 'guard' : ''}`}>
+                  [{entry.stage}] {entry.message}
                 </div>
-                <div className="topbar-actions">
-                  {(['All', 'Warmup', 'Editorial', 'Cover Art'] as const).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      className={`tab-btn ${catalogFilter === cat ? 'active' : ''}`}
-                      style={{ padding: '6px 12px' }}
-                      onClick={() => setCatalogFilter(cat)}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="catalog-grid">
-                {filteredCatalog.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`catalog-card ${selectedPromptId === item.id ? 'selected' : ''}`}
-                    onClick={() => void renderGeminiPrompt(item.id)}
-                  >
-                    <span className="status-pill" style={{ alignSelf: 'flex-start' }}>
-                      {item.category}
-                    </span>
-                    <span className="catalog-card-title">{item.title}</span>
-                    <span className="catalog-card-summary">{item.summary}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid-form">
-                <div className="field full">
-                  <label htmlFor="gemini-excerpt">
-                    Chapter Excerpt or Cover Scene Notes (Optional — inserted into prompt)
-                  </label>
-                  <textarea
-                    id="gemini-excerpt"
-                    value={excerptText}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setExcerptText(next);
-                      void renderGeminiPrompt(selectedPromptId, draft, next);
-                    }}
-                    placeholder="Paste a chapter excerpt for continuity feedback, or describe the scene/mood you want Gemini to paint for your book cover..."
-                  />
-                </div>
-                <div className="field full">
-                  <label htmlFor="gemini-rendered">Ready-to-Send Prompt for Gemini</label>
-                  <textarea
-                    id="gemini-rendered"
-                    style={{ minHeight: 190 }}
-                    value={renderedPrompt}
-                    onChange={(e) => setRenderedPrompt(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="card-actions" style={{ marginTop: 16 }}>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={busy || !renderedPrompt.trim()}
-                  onClick={() => void handleOpenGeminiPartner()}
-                >
-                  Open Gemini (gemini.google.com) &amp; Prefill Prompt
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={!renderedPrompt.trim()}
-                  onClick={() => void handleCopyPrompt()}
-                >
-                  Copy Prompt to Clipboard
-                </button>
-              </div>
+              ))}
             </div>
-          )}
-        </section>
-      )}
-
-      <section>
-        <div className="section-header">
-          <h2 className="section-title">Developer / Playwright Guard Log</h2>
-        </div>
-        <div className="log-box">
-          {logs.map((entry, idx) => (
-            <div key={idx} className={`log-line ${entry.isGuardEvent ? 'guard' : ''}`}>
-              [{entry.stage}] {entry.message}
-            </div>
-          ))}
-        </div>
-      </section>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

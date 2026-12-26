@@ -13,8 +13,19 @@ public sealed class BookProject
     public BookAssets Assets { get; set; } = new();
     public BookPricing Pricing { get; set; } = new();
     public AutomationGuardOptions Automation { get; set; } = new();
+    public List<StoryBibleEntry> StoryBible { get; set; } = [];
     public KdpPipelineStage Stage { get; set; } = KdpPipelineStage.Draft;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class StoryBibleEntry
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public string Kind { get; set; } = "Character";
+    public string Name { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public string Disposition { get; set; } = string.Empty;
+    public string Notes { get; set; } = string.Empty;
 }
 
 public sealed class BookMetadata
