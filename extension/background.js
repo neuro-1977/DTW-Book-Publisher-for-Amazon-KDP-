@@ -709,6 +709,14 @@ async function processNextJob() {
                   }
                 }
 
+                // If KDP shows the post-upload confirmation checkbox ("By clicking this, I confirm that my answers are accurate"), tick it
+                await new Promise((r) => setTimeout(r, 300));
+                clickRadioOrCheckbox(
+                  ['input[type="checkbox"][id*="confirm" i]', 'input[type="checkbox"][name*="confirm" i]', 'input[type="checkbox"][id*="ai" i]'],
+                  [/confirm that my answers are accurate/i, /answers are accurate/i],
+                  'AI Accuracy Confirmation'
+                );
+
                 // ALWAYS default to Save as Draft on Content so uploads settle safely before user proceeds
                 const savedContentDraft = clickSafeButton(/^save as draft$/i);
                 if (savedContentDraft) notes.push(`Saved safely via "${savedContentDraft}" (draft default).`);
