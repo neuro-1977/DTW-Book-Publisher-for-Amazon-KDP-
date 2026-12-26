@@ -69,6 +69,8 @@ interface BlurbOption {
 interface DetectedSection {
   heading: string;
   characterOffset: number;
+  endOffset: number;
+  wordCount: number;
 }
 
 interface ManuscriptAnalysisResult {
@@ -236,6 +238,7 @@ export default function App() {
     text: string;
   }>({ start: 0, end: 0, text: '' });
   const [analysis, setAnalysis] = useState<ManuscriptAnalysisResult | null>(null);
+  const [activeSectionIdx, setActiveSectionIdx] = useState<number | null>(null);
   const [autofillProposal, setAutofillProposal] = useState<GeminiAutofillProposal | null>(null);
   const [editedProposalBlurb, setEditedProposalBlurb] = useState<string>('');
   const [editedProposalSubtitle, setEditedProposalSubtitle] = useState<string>('');
@@ -303,6 +306,7 @@ export default function App() {
     setManuscriptText('');
     setManuscriptSelection({ start: 0, end: 0, text: '' });
     setAnalysis(null);
+    setActiveSectionIdx(null);
     setAutofillProposal(null);
     setCoverDims(null);
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
@@ -373,14 +377,91 @@ export default function App() {
       if (res.ok) {
         const result: ManuscriptAnalysisResult = await res.json();
         setAnalysis(result);
+        setActiveSectionIdx((prev) =>
+          prev !== null && prev < result.sections.length ? prev : result.sections.length > 0 ? 0 : null
+        );
         if (!silent) {
           setNotice({
-            text: `Analyzed ${result.wordCount.toLocaleString()} words (${result.sections.length} section(s), ${result.blurbOptions.length} blurb options ready).`,
+            text: `Analyzed ${result.wordCount.toLocaleString()} words (${result.sections.length} chapter(s) detected, ${result.blurbOptions.length} blurb options ready).`,
           });
         }
       }
     } catch {
       if (!silent) setNotice({ text: 'Could not analyze manuscript.', isError: true });
+    }
+  }
+
+  const activeSection =
+    activeSectionIdx !== null && analysis && activeSectionIdx < analysis.sections.length
+      ? analysis.sections[activeSectionIdx]
+      : null;
+
+  const displayedEditorText = activeSection
+    ? manuscriptText.slice(activeSection.characterOffset, activeSection.endOffset).trimEnd()
+    : manuscriptText;
+
+  function handleEditorTextChange(nextSlice: string) {
+    if (!activeSection || !analysis || activeSectionIdx === null) {
+      setManuscriptText(nextSlice);
+      return;
+    }
+
+    const before = manuscriptText.slice(0, activeSection.characterOffset);
+    const after = manuscriptText.slice(activeSection.endOffset);
+    const trailingBreak = after.length > 0 ? '\n\n' : '';
+    const updatedFull = before + nextSlice.trimEnd() + trailingBreak + after.trimStart();
+    const delta = updatedFull.length - manuscriptText.length;
+    setManuscriptText(updatedFull);
+
+    // Keep detected section ranges synchronized smoothly as the author types
+    const nextSections = analysis.sections.map((sec, idx) => {
+      if (idx < activeSectionIdx) return sec;
+      if (idx === activeSectionIdx) {
+        const nextEnd = Math.max(sec.characterOffset, sec.endOffset + delta);
+        const words = nextSlice.trim() ? nextSlice.trim().split(/\s+/).length : 0;
+        return { ...sec, endOffset: nextEnd, wordCount: words };
+      }
+      return {
+        ...sec,
+        characterOffset: Math.max(0, sec.characterOffset + delta),
+        endOffset: Math.max(0, sec.endOffset + delta),
+      };
+    });
+    setAnalysis({ ...analysis, sections: nextSections });
+  }
+
+  async function handleSendActiveChapterToGemini() {
+    if (!draft) return;
+    const chapterBody = displayedEditorText.trim();
+    if (!chapterBody) {
+      setNotice({ text: 'No chapter text loaded to send to Gemini.', isError: true });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/gemini/inline-assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'continuity',
+          selectedText: chapterBody.slice(0, 6500),
+          project: draft,
+          surroundingContext: activeSection ? `Full section: ${activeSection.heading}` : 'Full manuscript excerpt',
+        }),
+      });
+      const data = await res.json();
+      if (data.renderedPrompt && navigator.clipboard) {
+        await navigator.clipboard.writeText(data.renderedPrompt).catch(() => {});
+      }
+      setNotice({
+        text: data.message || `Sent ${activeSection?.heading || 'chapter'} to Gemini Partner.`,
+        isError: !res.ok || data.succeeded === false,
+      });
+    } catch {
+      setNotice({ text: 'Could not reach Gemini Partner.', isError: true });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -746,10 +827,10 @@ export default function App() {
         return;
       }
       const next =
-        manuscriptText.slice(0, manuscriptSelection.start) +
+        displayedEditorText.slice(0, manuscriptSelection.start) +
         clip +
-        manuscriptText.slice(manuscriptSelection.end);
-      setManuscriptText(next);
+        displayedEditorText.slice(manuscriptSelection.end);
+      handleEditorTextChange(next);
       setManuscriptSelection({
         start: manuscriptSelection.start,
         end: manuscriptSelection.start + clip.length,
@@ -1887,15 +1968,65 @@ export default function App() {
                       </div>
 
                       {analysis && analysis.sections.length > 0 && (
-                        <div className="pill-row" style={{ marginBottom: 8 }}>
-                          <span className="pill accent">
-                            Sections ({analysis.sections.length}) · ~{analysis.estimatedReadingMinutes} min read
-                          </span>
-                          {analysis.sections.slice(0, 12).map((sec, idx) => (
-                            <span key={idx} className="pill">
-                              {sec.heading}
+                        <div style={{ margin: '10px 0' }}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              marginBottom: 6,
+                              gap: 8,
+                            }}
+                          >
+                            <span className="pane-label">
+                              Detected Chapters ({analysis.sections.length}) · ~
+                              {analysis.estimatedReadingMinutes} min read
                             </span>
-                          ))}
+                            {activeSection && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                disabled={busy}
+                                onClick={() => void handleSendActiveChapterToGemini()}
+                              >
+                                Send &ldquo;{activeSection.heading.slice(0, 28)}&rdquo; to Gemini
+                              </button>
+                            )}
+                          </div>
+                          <div className="pill-row">
+                            <button
+                              type="button"
+                              className={`theme-pill ${activeSectionIdx === null ? 'active' : ''}`}
+                              style={{
+                                border: '1px solid var(--border-subtle)',
+                                borderRadius: 6,
+                              }}
+                              onClick={() => {
+                                setActiveSectionIdx(null);
+                                setManuscriptSelection({ start: 0, end: 0, text: '' });
+                              }}
+                            >
+                              Full Book
+                            </button>
+                            {analysis.sections.map((sec, idx) => (
+                              <button
+                                key={`${sec.heading}-${idx}`}
+                                type="button"
+                                className={`theme-pill ${activeSectionIdx === idx ? 'active' : ''}`}
+                                style={{
+                                  border: '1px solid var(--border-subtle)',
+                                  borderRadius: 6,
+                                }}
+                                onClick={() => {
+                                  setActiveSectionIdx(idx);
+                                  setManuscriptSelection({ start: 0, end: 0, text: '' });
+                                }}
+                              >
+                                {sec.heading} ({sec.wordCount.toLocaleString()}w)
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
 
@@ -1945,12 +2076,12 @@ export default function App() {
 
                       <textarea
                         className="manuscript-textarea"
-                        value={manuscriptText}
-                        onChange={(e) => setManuscriptText(e.target.value)}
+                        value={displayedEditorText}
+                        onChange={(e) => handleEditorTextChange(e.target.value)}
                         onSelect={handleManuscriptSelect}
                         onKeyUp={handleManuscriptSelect}
                         onMouseUp={handleManuscriptSelect}
-                        placeholder="Write or load your .docx / .txt manuscript here. Highlight any passage and click 'Help Me Rewrite This Part' to get voice-preserving options in Gemini..."
+                        placeholder="Write or load your .pdf / .docx / .epub / .txt manuscript here. Detected chapters appear above — click any chapter to edit it directly without copy-pasting..."
                       />
                     </div>
 

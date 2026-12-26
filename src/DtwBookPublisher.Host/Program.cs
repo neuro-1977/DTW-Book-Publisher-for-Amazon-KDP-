@@ -59,7 +59,7 @@ public static class Program
         {
             ok = true,
             service = "DtwBookPublisher",
-            version = "0.6.2",
+            version = "0.7.0",
             loopbackOnly = true,
             url = serverUrl,
             geminiPartnerUrl = GeminiPromptCatalog.PartnerUrl,

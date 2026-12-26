@@ -10,7 +10,9 @@ public sealed record BlurbOption(
 
 public sealed record DetectedSection(
     string Heading,
-    int CharacterOffset);
+    int CharacterOffset,
+    int EndOffset,
+    int WordCount);
 
 public sealed record ManuscriptAnalysisResult(
     int WordCount,
@@ -63,18 +65,27 @@ public static partial class ManuscriptAnalyzerService
 
     private static List<DetectedSection> DetectSections(string text)
     {
-        var results = new List<DetectedSection>();
-        if (string.IsNullOrWhiteSpace(text)) return results;
+        var starts = new List<(string Heading, int Start)>();
+        if (string.IsNullOrWhiteSpace(text)) return [];
 
         var offset = 0;
         foreach (var rawLine in text.Split('\n'))
         {
             var trimmed = rawLine.Trim();
-            if (trimmed.Length is >= 3 and <= 80 && SectionHeadingRegex().IsMatch(trimmed))
+            if (trimmed.Length is >= 3 and <= 110 && SectionHeadingRegex().IsMatch(trimmed))
             {
-                results.Add(new DetectedSection(trimmed, offset));
+                starts.Add((trimmed, offset));
             }
             offset += rawLine.Length + 1;
+        }
+
+        var results = new List<DetectedSection>(starts.Count);
+        for (var i = 0; i < starts.Count; i++)
+        {
+            var start = starts[i].Start;
+            var end = i + 1 < starts.Count ? starts[i + 1].Start : text.Length;
+            var slice = text.Substring(start, Math.Max(0, end - start));
+            results.Add(new DetectedSection(starts[i].Heading, start, end, ManuscriptService.CountWords(slice)));
         }
         return results;
     }
