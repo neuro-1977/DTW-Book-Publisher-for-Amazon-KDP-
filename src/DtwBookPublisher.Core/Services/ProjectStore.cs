@@ -15,6 +15,7 @@ public sealed class ProjectStore
     };
 
     private readonly string _storeDirectory;
+    private readonly object _ioLock = new();
 
     public ProjectStore(string? storeDirectory = null)
     {
@@ -93,9 +94,24 @@ public sealed class ProjectStore
         project.Automation.ExplicitProductionPublishConfirmed = false;
         project.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        Directory.CreateDirectory(_storeDirectory);
-        var path = Path.Combine(_storeDirectory, $"{project.ProjectId}.json");
-        File.WriteAllText(path, JsonSerializer.Serialize(project, JsonOptions));
+        lock (_ioLock)
+        {
+            Directory.CreateDirectory(_storeDirectory);
+            var path = Path.Combine(_storeDirectory, $"{project.ProjectId}.json");
+            var tmpPath = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+            try
+            {
+                File.WriteAllText(tmpPath, JsonSerializer.Serialize(project, JsonOptions));
+                File.Move(tmpPath, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmpPath))
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                }
+            }
+        }
         return project;
     }
 

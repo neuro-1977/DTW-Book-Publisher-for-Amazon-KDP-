@@ -12,6 +12,8 @@
   --border-subtle: rgba(255, 255, 255, 0.1);
   --border-frame: rgba(255, 255, 255, 0.2);
   --border-strong: rgba(255, 255, 255, 0.44);
+  --border: var(--border-subtle);
+  --accent-border: var(--border-strong);
 
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;

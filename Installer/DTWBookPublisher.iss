@@ -5,7 +5,7 @@
 ; - Law 27: Installers do NOT auto-launch the application unprompted.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.1"
+  #define MyAppVersion "1.0.0"
 #endif
 
 #ifndef StagingDir
@@ -338,6 +338,20 @@ begin
         mbError, MB_OK);
       Result := False;
     end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  OldWwwRoot: String;
+begin
+  Result := '';
+  // Remove stale hashed UI bundles before extracting the new release so upgrades stay spotless.
+  OldWwwRoot := ExpandConstant('{app}\wwwroot');
+  if DirExists(OldWwwRoot) then
+  begin
+    Log('[Upgrade] Cleaning stale wwwroot folder before install: ' + OldWwwRoot);
+    DelTree(OldWwwRoot, True, True, True);
   end;
 end;
 

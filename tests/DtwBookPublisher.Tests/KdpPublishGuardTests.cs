@@ -453,11 +453,12 @@ public sealed class KdpPublishGuardTests
             storeA.SaveProject(book);
 
             var portable = new PortableMediaService();
-            var exported = portable.ExportToPortableRoot(usbDriveDir, storeA, salesA, new PortableStudioSettings("gold", "", "0.9.2"), includeInstaller: false);
+            var exported = portable.ExportToPortableRoot(usbDriveDir, storeA, salesA, new PortableStudioSettings("gold", "", "1.0.0"), includeInstaller: false);
             Assert.True(exported.Ok);
             Assert.Equal(1, exported.BooksExported);
             Assert.Equal(1, exported.ManuscriptsCopied);
             Assert.Equal(1, exported.CoversCopied);
+            Assert.True(File.Exists(Path.Combine(exported.BookshelfFolder, "README-START-HERE.txt")));
 
             // Simulate plugging USB into Machine B
             var storeB = new ProjectStore(Path.Combine(machineBDir, "projects"));
@@ -539,6 +540,69 @@ public sealed class KdpPublishGuardTests
             Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/nav.xhtml");
             Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/content.opf");
             Assert.Contains(zip.Entries, e => e.FullName == "OEBPS/style.css");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ManuscriptService_PreservesAuthorFrontMatterTitleCopyrightAndDedication()
+    {
+        const string authorBook = """
+            The Lantern at Moor's Edge
+            by Eleanor Vance
+
+            Copyright © 2026 Eleanor Vance
+            All rights reserved.
+
+            Dedication
+            For those who read late into the night.
+
+            Chapter 1: Harbour Fog
+
+            The salt wind rattled the harbour shutters.
+            """;
+
+        var cleaned = ManuscriptService.CleanImportedManuscript(authorBook);
+        Assert.Contains("Copyright © 2026 Eleanor Vance", cleaned, StringComparison.Ordinal);
+        Assert.Contains("For those who read late into the night.", cleaned, StringComparison.Ordinal);
+        Assert.Contains("Chapter 1: Harbour Fog", cleaned, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ManuscriptAnalyzer_DoesNotFalselyFlagHumanCoversWithAiSubstringInPath()
+    {
+        var humanCoverBook = new BookProject
+        {
+            Assets = new BookAssets { CoverPath = @"C:\Users\Author\Paintings\MainCover-Daisy.jpg" }
+        };
+        var humanRes = ManuscriptAnalyzerService.SuggestAiDisclosure(humanCoverBook);
+        Assert.False(humanRes.RequiresKdpDisclosure);
+        Assert.Equal("None", humanRes.ImagesLevel);
+
+        var geminiCoverBook = new BookProject
+        {
+            Assets = new BookAssets { CoverPath = @"C:\Users\Author\AppData\Local\DtwBookPublisher\covers\cover-12345678-20261230.png" }
+        };
+        var geminiRes = ManuscriptAnalyzerService.SuggestAiDisclosure(geminiCoverBook);
+        Assert.True(geminiRes.RequiresKdpDisclosure);
+        Assert.NotEqual("None", geminiRes.ImagesLevel);
+    }
+
+    [Fact]
+    public void KdpSalesService_DeduplicatesRepeatedSnapshotImports()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-sales-dedupe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new KdpSalesService(Path.Combine(tempDir, "sales.json"));
+            var snap = new KdpSalesSnapshot("snap-abc123", DateTimeOffset.UtcNow, "CSV", 10, 500, 29.90m, "£", "Test", []);
+            svc.SaveSnapshot(snap);
+            svc.SaveSnapshot(snap);
+            Assert.Single(svc.GetHistory());
         }
         finally
         {

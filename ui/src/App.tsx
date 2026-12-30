@@ -306,7 +306,15 @@ function createBlankProject(sample = false): BookProject {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<StudioTheme>('dark');
+  const [theme, setTheme] = useState<StudioTheme>(() => {
+    try {
+      const saved = window.localStorage.getItem('dtw_studio_theme');
+      if (saved === 'dark' || saved === 'gold' || saved === 'copper' || saved === 'paper') {
+        return saved;
+      }
+    } catch { /* ignore */ }
+    return 'dark';
+  });
   const [guard, setGuard] = useState<GuardStatus>(DEFAULT_GUARD);
   const [projects, setProjects] = useState<BookProject[]>([]);
   const [shelfFilter, setShelfFilter] = useState('');
@@ -363,6 +371,8 @@ export default function App() {
   const [includeUsbInstaller, setIncludeUsbInstaller] = useState(true);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbStatusMsg, setUsbStatusMsg] = useState('');
+  const [showChromeSetupModal, setShowChromeSetupModal] = useState(false);
+  const [chromeSetupMsg, setChromeSetupMsg] = useState('');
   const [preflightReport, setPreflightReport] = useState<KdpPreflightReport | null>(null);
   const [epubTheme, setEpubTheme] = useState<'classic' | 'modern' | 'cozy'>('classic');
   const [busy, setBusy] = useState(false);
@@ -378,7 +388,28 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'dark' ? '' : theme;
+    try {
+      window.localStorage.setItem('dtw_studio_theme', theme);
+    } catch { /* ignore */ }
   }, [theme]);
+
+  // While the 1-Time Chrome Extension Setup modal is open, poll every 1.5s so it flips green the instant she loads the extension
+  useEffect(() => {
+    if (!showChromeSetupModal) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch('/api/extension/status');
+        if (!res.ok) return;
+        const data: ExtensionStatus = await res.json();
+        setExtStatus(data);
+        if (data.connected) {
+          setChromeSetupMsg('Connected! Your Chrome browser is now linked to DTW Book Publisher — you never have to do this setup again.');
+          setNotice({ text: 'Chrome connected! DTW Book Publisher is now linked to your real Chrome window.' });
+        }
+      } catch { /* ignore */ }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [showChromeSetupModal]);
 
   async function handleCheckUpdates(manual = false) {
     try {
@@ -460,6 +491,10 @@ export default function App() {
     setUsbBusy(true);
     setUsbStatusMsg('');
     try {
+      // Auto-save any open unsaved draft edits before writing to her USB drive
+      if (draft) {
+        await handleSaveDraft();
+      }
       const res = await fetch('/api/portable/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1023,17 +1058,53 @@ export default function App() {
   }
 
   async function handleConnectChromeHelper() {
+    setChromeSetupMsg('');
+    setShowChromeSetupModal(true);
+    try {
+      const statusRes = await fetch('/api/extension/status');
+      if (statusRes.ok) {
+        setExtStatus(await statusRes.json());
+      }
+      await fetch('/api/extension/copy-path', { method: 'POST' }).catch(() => {});
+    } catch { /* ignore */ }
+  }
+
+  async function handleLaunchChromeExtensionsTab() {
     try {
       const res = await fetch('/api/extension/install-helper', { method: 'POST' });
       const data = await res.json();
       if (data.extensionFolder && navigator.clipboard) {
         await navigator.clipboard.writeText(data.extensionFolder).catch(() => {});
       }
-      setNotice({
-        text: data.message || 'Opened chrome://extensions in Chrome — Load unpacked from the copied folder path.',
-      });
+      setChromeSetupMsg(
+        data.message || 'Opened chrome://extensions in Chrome and copied the extension folder path to your clipboard.'
+      );
     } catch {
-      setNotice({ text: 'Could not launch Chrome extension helper.', isError: true });
+      setChromeSetupMsg('Could not open Chrome automatically — open chrome://extensions in Chrome yourself and paste the copied folder path.');
+    }
+  }
+
+  async function handleCopyExtensionPath() {
+    try {
+      const res = await fetch('/api/extension/copy-path', { method: 'POST' });
+      const data = await res.json();
+      const folder = data.extensionFolder || extStatus.extensionFolder;
+      if (folder && navigator.clipboard) {
+        await navigator.clipboard.writeText(folder).catch(() => {});
+      }
+      setChromeSetupMsg(`Copied folder path to clipboard: ${folder}`);
+    } catch {
+      setChromeSetupMsg('Copy the path shown in the box below.');
+    }
+  }
+
+  async function handleOpenExtensionFolder() {
+    try {
+      const res = await fetch('/api/extension/open-folder', { method: 'POST' });
+      const data = await res.json();
+      setChromeSetupMsg(data.message || 'Opened extension folder in File Explorer.');
+    } catch {
+      setChromeSetupMsg('Could not open File Explorer.');
     }
   }
 
@@ -1346,6 +1417,10 @@ export default function App() {
   }
 
   async function handleDeleteProject(projectId: string) {
+    const title = draft?.projectId === projectId ? (draft.metadata.title || 'this book draft') : 'this book draft';
+    if (!window.confirm(`Delete "${title}" from your local bookshelf? (Your original manuscript file on disk will NOT be deleted.)`)) {
+      return;
+    }
     setBusy(true);
     try {
       await fetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
@@ -1619,7 +1694,7 @@ export default function App() {
             title={
               updateInfo?.updateAvailable
                 ? `New version v${updateInfo.latestVersion} available — click to download`
-                : `Version ${updateInfo?.currentVersion || '0.9.1'} — click to check for updates`
+                : `Version ${updateInfo?.currentVersion || '1.0.0'} — click to check for updates`
             }
             onClick={() =>
               updateInfo?.updateAvailable ? setShowUpdateModal(true) : void handleCheckUpdates(true)
@@ -1762,6 +1837,151 @@ export default function App() {
                 onClick={() => void handleDownloadUpdate('downloads')}
               >
                 {downloadingUpdate ? 'Downloading...' : 'Download to Downloads'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showChromeSetupModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect Your Chrome Browser — 1-Time Setup"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(0, 0, 0, 0.76)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            className="editorial-card"
+            style={{
+              maxWidth: 620,
+              width: '100%',
+              margin: 0,
+              border: '1px solid var(--accent-border)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.75)',
+            }}
+          >
+            <div className="hero-top">
+              <div>
+                <h2 className="editorial-card-title" style={{ fontSize: 20 }}>
+                  Connect Your Chrome Browser (1-Time 30-Second Setup)
+                </h2>
+                <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
+                  This lets DTW Book Publisher work directly inside your already-signed-in Chrome
+                  (for Amazon KDP &amp; Gemini) without ever asking for your passwords.
+                </p>
+              </div>
+              <span className={`pill ${extStatus.connected ? 'ok' : 'amber'}`}>
+                {extStatus.connected ? '✓ CHROME CONNECTED' : 'WAITING FOR CHROME...'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 14 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <strong>Step 1:</strong> Open Chrome&apos;s Extensions page (also copies the folder path for you).
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void handleLaunchChromeExtensionsTab()}
+                >
+                  Open Chrome Extensions
+                </button>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <strong>Step 2:</strong> In Chrome&apos;s top-right corner, switch{' '}
+                <span className="pill accent" style={{ margin: '0 4px' }}>Developer mode ● ON</span>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div style={{ marginBottom: 8 }}>
+                  <strong>Step 3:</strong> Click <strong>Load unpacked</strong> (top-left in Chrome), press{' '}
+                  <strong>Ctrl + V</strong> into the folder bar, and click <strong>Select Folder</strong>:
+                </div>
+                <div className="file-row">
+                  <input
+                    readOnly
+                    value={extStatus.extensionFolder || 'C:\\Program Files\\DtwBookPublisher\\extension'}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleCopyExtensionPath()}
+                  >
+                    Copy Path
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleOpenExtensionFolder()}
+                  >
+                    Show Folder
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <strong>Step 4:</strong> As soon as you select the folder, the badge above will flip
+                green to <strong>✓ CHROME CONNECTED</strong> automatically — and stay connected forever!
+              </div>
+            </div>
+
+            {chromeSetupMsg && (
+              <div className="notice" style={{ marginTop: 12 }}>
+                {chromeSetupMsg}
+              </div>
+            )}
+
+            <div className="hero-actions" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className={extStatus.connected ? 'btn-primary' : 'btn-secondary'}
+                onClick={() => setShowChromeSetupModal(false)}
+              >
+                {extStatus.connected ? 'All Done — Back to My Books' : 'Close'}
               </button>
             </div>
           </div>
@@ -3796,15 +4016,29 @@ export default function App() {
           <div className="pane-scroll">
             <div className="cover-stage">
               {draft && coverInfo?.exists && draft.assets.coverPath.trim() ? (
-                <img
-                  className="cover-img"
-                  src={`/api/system/image-preview?path=${encodeURIComponent(draft.assets.coverPath.trim())}`}
-                  alt="Book cover preview"
-                  onLoad={(e) => {
-                    const img = e.currentTarget;
-                    setCoverDims({ w: img.naturalWidth, h: img.naturalHeight });
-                  }}
-                />
+                draft.assets.coverPath.trim().toLowerCase().endsWith('.pdf') ? (
+                  <div className="cover-placeholder">
+                    <span className="pill ok" style={{ alignSelf: 'center' }}>
+                      PRINT-READY PDF COVER
+                    </span>
+                    <div className="cover-placeholder-title">
+                      {coverInfo.fileName}
+                    </div>
+                    <div className="cover-placeholder-author">
+                      {Math.max(1, Math.round(coverInfo.sizeBytes / 1024))} KB · Ready for KDP Paperback Print Upload
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    className="cover-img"
+                    src={`/api/system/image-preview?path=${encodeURIComponent(draft.assets.coverPath.trim())}`}
+                    alt="Book cover preview"
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      setCoverDims({ w: img.naturalWidth, h: img.naturalHeight });
+                    }}
+                  />
+                )
               ) : (
                 <div className="cover-placeholder">
                   <span className="pill accent" style={{ alignSelf: 'center' }}>
@@ -3867,7 +4101,7 @@ export default function App() {
             )}
 
             <div className="pane-label" style={{ margin: '8px 0 6px' }}>
-              Playwright / Guard Log
+              Publishing Activity &amp; Guard Log
             </div>
             <div className="log-box">
               {logs.map((entry, idx) => (

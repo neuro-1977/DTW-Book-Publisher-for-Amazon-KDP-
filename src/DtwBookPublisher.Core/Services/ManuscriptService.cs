@@ -300,23 +300,28 @@ public static partial class ManuscriptService
             return normalized;
         }
 
-        // If a clear Chapter 1 / Prologue appears near the top after non-prose front-matter, trim to story start
+        // If a clear Chapter 1 / Prologue appears near the top after machine-export metadata (never author Title/Copyright/Dedication), trim export boilerplate
         var searchLimit = Math.Min(paragraphs.Count, 12);
         for (var i = 1; i < searchLimit; i++)
         {
             if (ChapterStartLineRegex().IsMatch(paragraphs[i]))
             {
                 var priorText = string.Join(" ", paragraphs.Take(i));
-                var looksLikeFrontMatter =
-                    priorText.Contains("Contents", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Contains("Doctrine Export", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Contains("Bookshelf", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Contains("PROVENANCE", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Contains("An original novel by", StringComparison.OrdinalIgnoreCase) ||
-                    priorText.Length < 400;
+                var looksLikeAuthorFrontMatter =
+                    priorText.Contains("Copyright", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("All rights reserved", StringComparison.OrdinalIgnoreCase) ||
+                    priorText.Contains("Dedication", StringComparison.OrdinalIgnoreCase);
 
-                if (looksLikeFrontMatter)
+                var looksLikeExportBoilerplate =
+                    !looksLikeAuthorFrontMatter && (
+                        priorText.Contains("Doctrine Export", StringComparison.OrdinalIgnoreCase) ||
+                        priorText.Contains("Bookshelf", StringComparison.OrdinalIgnoreCase) ||
+                        priorText.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) ||
+                        priorText.Contains("PROVENANCE", StringComparison.OrdinalIgnoreCase) ||
+                        priorText.Contains("An original novel by", StringComparison.OrdinalIgnoreCase) ||
+                        (priorText.Contains("Contents", StringComparison.OrdinalIgnoreCase) && priorText.Contains("UTC", StringComparison.OrdinalIgnoreCase)));
+
+                if (looksLikeExportBoilerplate)
                 {
                     paragraphs = paragraphs.Skip(i).ToList();
                     break;

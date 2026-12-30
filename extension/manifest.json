@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DTW Browser Bridge",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Connects DTW Book Publisher directly to your already-logged-in Chrome window for Gemini editorial/cover capture and Amazon KDP draft runs — no separate browser window required.",
   "permissions": [
     "tabs",

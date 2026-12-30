@@ -35,6 +35,7 @@ public sealed partial class KdpSalesService
     };
 
     private readonly string _historyPath;
+    private readonly object _ioLock = new();
 
     public KdpSalesService(string? historyPath = null)
     {
@@ -69,13 +70,30 @@ public sealed partial class KdpSalesService
 
     public KdpSalesSnapshot SaveSnapshot(KdpSalesSnapshot snapshot)
     {
-        var history = GetHistory().ToList();
-        history.Insert(0, snapshot);
-        if (history.Count > 50) history = history.Take(50).ToList();
+        lock (_ioLock)
+        {
+            var history = GetHistory()
+                .Where(s => !string.Equals(s.SnapshotId, snapshot.SnapshotId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            history.Insert(0, snapshot);
+            if (history.Count > 50) history = history.Take(50).ToList();
 
-        var parent = Path.GetDirectoryName(_historyPath)!;
-        Directory.CreateDirectory(parent);
-        File.WriteAllText(_historyPath, JsonSerializer.Serialize(history, JsonOptions));
+            var parent = Path.GetDirectoryName(_historyPath)!;
+            Directory.CreateDirectory(parent);
+            var tmpPath = _historyPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+            try
+            {
+                File.WriteAllText(tmpPath, JsonSerializer.Serialize(history, JsonOptions));
+                File.Move(tmpPath, _historyPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmpPath))
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                }
+            }
+        }
         return snapshot;
     }
 

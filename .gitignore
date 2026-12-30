@@ -30,7 +30,7 @@ credentials.*
 *.pem
 *.key
 
-# --- Auntie DTW Personal Data, Manuscripts, Covers & Local Project Data ---
+# --- Author Personal Data, Manuscripts, Covers & Local Project Data ---
 manuscripts/
 covers/
 books/

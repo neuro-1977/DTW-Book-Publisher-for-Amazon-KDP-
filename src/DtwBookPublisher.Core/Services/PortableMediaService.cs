@@ -15,7 +15,7 @@ public sealed record RemovableDriveInfo(
 public sealed record PortableStudioSettings(
     string Theme = "dark",
     string LastExportedUtc = "",
-    string AppVersion = "0.9.2");
+    string AppVersion = "1.0.0");
 
 public sealed record PortableExportResult(
     bool Ok,
@@ -164,16 +164,32 @@ public sealed class PortableMediaService
             var settingsPayload = settings with { LastExportedUtc = DateTimeOffset.UtcNow.ToString("O") };
             File.WriteAllText(Path.Combine(shelfDir, "settings.json"), JsonSerializer.Serialize(settingsPayload, JsonOptions));
 
-            // Optionally copy latest Windows installer so she can install on any new PC straight from the USB
+            // Write a clear, plain-English quick-start guide on the USB drive
+            var startHere = $"""
+                DTW BOOK PUBLISHER — BOOKSHELF ON THE GO
+                Exported: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm} UTC
+                Books included: {booksExported}
+
+                HOW TO USE THIS USB DRIVE ON ANY WINDOWS COMPUTER:
+                1. If DTW Book Publisher is not installed on that computer yet,
+                   double-click "DTWBookPublisher-Setup.exe" inside this folder
+                   (or download the latest release from GitHub).
+                2. Open DTW Book Publisher and click "USB BOOKSHELF" in the top bar.
+                3. Click "Load Bookshelf from USB" to restore all your books,
+                   manuscripts, covers, sales history, and colour theme right where you left off.
+                4. When you finish writing, click "USB BOOKSHELF" -> "Export to Removable Media"
+                   to save your latest edits safely back onto this USB drive.
+
+                Note: Your Amazon passwords and browser login stay safely inside Chrome on each computer
+                and are never stored on this USB drive.
+                """;
+            File.WriteAllText(Path.Combine(shelfDir, "README-START-HERE.txt"), startHere);
+
+            // Optionally copy newest Windows installer so she can install on any new PC straight from the USB
             var installerCopied = false;
             if (includeInstaller)
             {
-                var installerCandidates = new[]
-                {
-                    @"D:\MA-Updates\DTWBookPublisher-Setup-latest.exe",
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "DTWBookPublisher-Setup-latest.exe")
-                };
-                var foundInstaller = installerCandidates.FirstOrDefault(File.Exists);
+                var foundInstaller = FindNewestInstallerOnMachine();
                 if (!string.IsNullOrWhiteSpace(foundInstaller))
                 {
                     File.Copy(foundInstaller, Path.Combine(shelfDir, "DTWBookPublisher-Setup.exe"), overwrite: true);
@@ -299,6 +315,33 @@ public sealed class PortableMediaService
             return new PortableImportResult(false, shelfDir, 0, 0, 0, false, null, string.Empty,
                 $"Could not load bookshelf from removable media: {ex.Message}");
         }
+    }
+
+    private static string? FindNewestInstallerOnMachine()
+    {
+        var searchDirs = new[]
+        {
+            @"D:\MA-Updates",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+        };
+
+        var matches = new List<FileInfo>();
+        foreach (var dir in searchDirs)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(dir, "DTWBookPublisher-Setup*.exe", SearchOption.TopDirectoryOnly))
+                {
+                    var fi = new FileInfo(file);
+                    if (fi.Exists && fi.Length > 1_000_000) matches.Add(fi);
+                }
+            }
+            catch { }
+        }
+
+        return matches.OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault()?.FullName;
     }
 
     private static string SanitizeFileName(string name)

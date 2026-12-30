@@ -95,7 +95,10 @@ public sealed class MainWindow : Form
     {
         if (m.Msg == WmNcHitTest && WindowState == FormWindowState.Normal)
         {
-            var pt = PointToClient(new Point((int)m.LParam & 0xFFFF, (int)m.LParam >> 16));
+            var raw = m.LParam.ToInt64();
+            var x = (short)(raw & 0xFFFF);
+            var y = (short)((raw >> 16) & 0xFFFF);
+            var pt = PointToClient(new Point(x, y));
             var left = pt.X <= ResizeGrip;
             var right = pt.X >= ClientSize.Width - ResizeGrip;
             var top = pt.Y <= ResizeGrip;
@@ -146,6 +149,31 @@ public sealed class MainWindow : Form
     {
         if (IsDisposed) return;
         BeginInvoke((Action)Close);
+    }
+
+    public void BringToFrontSafe()
+    {
+        if (IsDisposed) return;
+        BeginInvoke((Action)(() =>
+        {
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            TopMost = true;
+            Activate();
+            BringToFront();
+            TopMost = false;
+        }));
+    }
+
+    public void CopyTextToClipboardSafe(string text)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(text)) return;
+        BeginInvoke((Action)(() =>
+        {
+            try { Clipboard.SetText(text); } catch { }
+        }));
     }
 
     private async void OnFormLoadAsync(object? sender, EventArgs e)

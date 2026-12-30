@@ -19,6 +19,25 @@ public static class Program
             string.Equals(a, "--server-only", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a, "--headless", StringComparison.OrdinalIgnoreCase));
 
+        // Single-instance guard for interactive desktop launches:
+        // If DTW Book Publisher is already running on port 5215, bring the existing window forward
+        // rather than launching a second window on an ephemeral port where the Chrome extension cannot bridge.
+        var createdNew = true;
+        using var singleInstanceMutex = serverOnly
+            ? null
+            : new Mutex(initiallyOwned: true, name: @"Local\DtwBookPublisherSingleInstanceMutex", out createdNew);
+
+        if (!serverOnly && singleInstanceMutex is not null && !createdNew)
+        {
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+                _ = http.PostAsync($"http://127.0.0.1:{DefaultPort}/api/window/focus", null).GetAwaiter().GetResult();
+            }
+            catch { }
+            return;
+        }
+
         var port = ResolveAvailableLoopbackPort(DefaultPort);
         var serverUrl = $"http://127.0.0.1:{port}";
 
@@ -39,7 +58,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "0.9.4";
+        const string appVersion = "1.0.0";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
@@ -114,7 +133,7 @@ public static class Program
         app.MapPost("/api/manuscript/export-epub", (ExportEpubRequest req) =>
         {
             var project = req.Project ?? new BookProject();
-            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
             if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
             var outPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{safeTitle}.epub");
             var res = EpubExporterService.Export(project, req.Content ?? string.Empty, outPath, req.Theme ?? "classic");
@@ -311,8 +330,45 @@ public static class Program
             return Results.Ok(new { ok });
         });
 
+        app.MapPost("/api/extension/copy-path", () =>
+        {
+            activeWindow?.CopyTextToClipboardSafe(extensionFolder);
+            return Results.Ok(new { ok = true, extensionFolder });
+        });
+
+        app.MapPost("/api/extension/open-folder", () =>
+        {
+            // Explicitly triggered by user clicking "Show Extension Folder" in the Chrome Setup Assistant (Law 22 compliant).
+            activeWindow?.CopyTextToClipboardSafe(extensionFolder);
+            var opened = false;
+            try
+            {
+                if (Directory.Exists(extensionFolder))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"\"{extensionFolder}\"",
+                        UseShellExecute = true
+                    });
+                    opened = true;
+                }
+            }
+            catch { }
+
+            return Results.Ok(new
+            {
+                ok = opened,
+                extensionFolder,
+                message = opened
+                    ? $"Opened {extensionFolder} in File Explorer and copied its path to your clipboard."
+                    : $"Extension folder not found at {extensionFolder}."
+            });
+        });
+
         app.MapPost("/api/extension/install-helper", (BrowserExtensionBridgeService bridge) =>
         {
+            activeWindow?.CopyTextToClipboardSafe(extensionFolder);
             if (bridge.IsConnected)
             {
                 return Results.Ok(new
@@ -459,6 +515,12 @@ public static class Program
         app.MapPost("/api/window/close", () =>
         {
             activeWindow?.CloseWindow();
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/window/focus", () =>
+        {
+            activeWindow?.BringToFrontSafe();
             return Results.Ok(new { ok = true });
         });
 
@@ -714,9 +776,12 @@ public static class Program
                     if (analysis.SuggestedAiDisclosure is not null)
                     {
                         project.Metadata.AiDisclosure ??= new AiDisclosureSettings();
-                        project.Metadata.AiDisclosure.Text = analysis.SuggestedAiDisclosure.TextLevel;
-                        project.Metadata.AiDisclosure.Images = analysis.SuggestedAiDisclosure.ImagesLevel;
-                        project.Metadata.AiDisclosure.Translations = analysis.SuggestedAiDisclosure.TranslationsLevel;
+                        if (string.IsNullOrWhiteSpace(project.Metadata.AiDisclosure.Text))
+                            project.Metadata.AiDisclosure.Text = analysis.SuggestedAiDisclosure.TextLevel;
+                        if (string.IsNullOrWhiteSpace(project.Metadata.AiDisclosure.Images) || project.Metadata.AiDisclosure.Images == "None")
+                            project.Metadata.AiDisclosure.Images = analysis.SuggestedAiDisclosure.ImagesLevel;
+                        if (string.IsNullOrWhiteSpace(project.Metadata.AiDisclosure.Translations))
+                            project.Metadata.AiDisclosure.Translations = analysis.SuggestedAiDisclosure.TranslationsLevel;
                         aiRationale = analysis.SuggestedAiDisclosure.Rationale;
                     }
 

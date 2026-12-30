@@ -23,7 +23,11 @@ async function sendHeartbeat() {
   try {
     const tabs = await chrome.tabs.query({});
     const summary = tabs
-      .filter((t) => typeof t.url === 'string' && (t.url.startsWith('https://gemini.google.com') || t.url.startsWith('https://kdp.amazon.com')))
+      .filter((t) => typeof t.url === 'string' && (
+        t.url.startsWith('https://gemini.google.com') ||
+        t.url.startsWith('https://kdp.amazon.com') ||
+        t.url.startsWith('https://kdpreports.amazon.com')
+      ))
       .map((t) => ({
         id: t.id || 0,
         title: t.title || '',
@@ -32,7 +36,7 @@ async function sendHeartbeat() {
       }));
 
     await postJson('/api/extension/heartbeat', {
-      version: '0.8.1',
+      version: '1.0.0',
       tabs: summary,
     });
   } catch {
@@ -276,10 +280,10 @@ async function processNextJob() {
               return { ok: false, error: 'Please sign into Amazon KDP in your Chrome tab first, then click Send to Amazon KDP again.' };
             }
 
-            const isDetailsPage = /title-setup|details/i.test(url) ||
-              Boolean(document.querySelector('#data-title, #data-print-book-title, input[name*="title" i]'));
+            const isDetailsPage = /title-setup|details|content|pricing/i.test(url) ||
+              Boolean(document.querySelector('#data-title, #data-print-book-title, input[name*="title" i], input[type="file"], #data-pricing-print-us-price-input'));
             if (isDetailsPage) {
-              return { ok: true, navigated: false, stage: 'details' };
+              return { ok: true, navigated: false, stage: 'wizard' };
             }
 
             const clickByText = (patterns) => {
@@ -334,13 +338,83 @@ async function processNextJob() {
           }
           if (book.projectId && book.hasCover) {
             coverPayload = await getJson(`/api/projects/${encodeURIComponent(book.projectId)}/cover-bytes`).catch(() => null);
+            // For Kindle eBooks, KDP strictly requires JPG/TIFF. Convert WebP/PNG/AVIF covers in-browser via OffscreenCanvas
+            // (handles .webp cleanly even where Windows GDI+ cannot decode WebP).
+            const wantPaperback = /paperback/i.test(String(book.format || ''));
+            if (!wantPaperback && coverPayload && coverPayload.ok && coverPayload.base64 && !coverPayload.isPdf &&
+                coverPayload.mimeType !== 'image/jpeg' && coverPayload.mimeType !== 'image/tiff') {
+              try {
+                const bin = atob(coverPayload.base64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const srcBlob = new Blob([bytes], { type: coverPayload.mimeType || 'image/webp' });
+                const bmp = await createImageBitmap(srcBlob);
+                const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(bmp, 0, 0);
+                bmp.close();
+                const jpgBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.94 });
+                const jpgBuf = new Uint8Array(await jpgBlob.arrayBuffer());
+                let outBin = '';
+                const chunk = 0x8000;
+                for (let i = 0; i < jpgBuf.length; i += chunk) {
+                  outBin += String.fromCharCode(...jpgBuf.subarray(i, i + chunk));
+                }
+                const baseName = (coverPayload.fileName || 'cover').replace(/\.[^.]+$/, '');
+                coverPayload = {
+                  ...coverPayload,
+                  fileName: `${baseName}.jpg`,
+                  mimeType: 'image/jpeg',
+                  base64: btoa(outBin),
+                };
+              } catch {
+                // Keep original payload if OffscreenCanvas conversion is unavailable.
+              }
+            }
+          }
+
+          // Step 1b: Commit Description via MAIN-world CKEditor API if on Details tab (MV3 isolated world cannot see window.CKEDITOR)
+          let ckEditorMainCommitted = false;
+          if (book.descriptionHtml) {
+            try {
+              const [{ result: ckRes }] = await chrome.scripting.executeScript({
+                target: { tabId: tab.id },
+                world: 'MAIN',
+                args: [book.descriptionHtml],
+                func: (html) => {
+                  try {
+                    if (window.CKEDITOR && window.CKEDITOR.instances) {
+                      const keys = Object.keys(window.CKEDITOR.instances);
+                      if (keys.length > 0) {
+                        const inst = window.CKEDITOR.instances[keys[0]];
+                        inst.setData(html);
+                        inst.updateElement();
+                        inst.fire('change');
+                        inst.fire('blur');
+                        const ta = document.querySelector('#data-description, #data-print-book-description, textarea[name*="description" i]');
+                        if (ta) {
+                          ta.dispatchEvent(new Event('input', { bubbles: true }));
+                          ta.dispatchEvent(new Event('change', { bubbles: true }));
+                          ta.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+                        }
+                        return true;
+                      }
+                    }
+                  } catch {}
+                  return false;
+                },
+              });
+              ckEditorMainCommitted = Boolean(ckRes);
+            } catch {
+              ckEditorMainCommitted = false;
+            }
           }
 
           // Step 2: Smart Stage-Aware 3-Tab KDP Autopilot (Details + Content + Pricing; HARD STOP before Publish).
           const [{ result: fillRes }] = await chrome.scripting.executeScript({
             target: { tabId: tab.id },
-            args: [book, manuscriptPayload, coverPayload],
-            func: async (b, msFile, covFile) => {
+            args: [book, manuscriptPayload, coverPayload, ckEditorMainCommitted],
+            func: async (b, msFile, covFile, ckMainOk) => {
               const filled = [];
               const notes = [];
               const url = window.location.href.split('?')[0];
@@ -449,22 +523,27 @@ async function processNextJob() {
                 setInput(['#data-primary-author-last-name', '#data-print-book-primary-author-last-name', 'input[name*="primary_author"][name*="last" i]'], b.authorLastName, 'Author Last Name', [/^last\s+name/i]);
 
                 if (b.descriptionHtml) {
-                  let descCommitted = false;
-                  // 1) Native CKEditor API (commits directly to hidden textarea + KDP validator)
-                  try {
-                    if (window.CKEDITOR && window.CKEDITOR.instances) {
-                      const keys = Object.keys(window.CKEDITOR.instances);
-                      if (keys.length > 0) {
-                        const inst = window.CKEDITOR.instances[keys[0]];
-                        inst.setData(b.descriptionHtml);
-                        inst.updateElement();
-                        inst.fire('change');
-                        inst.fire('blur');
-                        filled.push('Description (CKEditor)');
-                        descCommitted = true;
+                  let descCommitted = Boolean(ckMainOk);
+                  if (descCommitted) {
+                    filled.push('Description (CKEditor MAIN)');
+                  }
+                  // 1) Native CKEditor API fallback if exposed
+                  if (!descCommitted) {
+                    try {
+                      if (window.CKEDITOR && window.CKEDITOR.instances) {
+                        const keys = Object.keys(window.CKEDITOR.instances);
+                        if (keys.length > 0) {
+                          const inst = window.CKEDITOR.instances[keys[0]];
+                          inst.setData(b.descriptionHtml);
+                          inst.updateElement();
+                          inst.fire('change');
+                          inst.fire('blur');
+                          filled.push('Description (CKEditor)');
+                          descCommitted = true;
+                        }
                       }
-                    }
-                  } catch {}
+                    } catch {}
+                  }
 
                   // 2) Source-button toggle fallback (guarantees KDP's React state registers the description)
                   if (!descCommitted) {
@@ -627,7 +706,28 @@ async function processNextJob() {
                     clickRadioOrCheckbox([], [/standard color/i], 'Paper: Standard Color');
                   }
 
-                  // Paperback 3: Bleed & Cover Finish
+                  // Paperback 3: Trim Size (KDP defaults to 6 x 9 in; open picker only when another trim size is chosen)
+                  const trimStr = String(b.paperback?.trimSize || '6 x 9 in').trim();
+                  if (!/^6\s*x\s*9/i.test(trimStr)) {
+                    const diffSizeBtn = Array.from(document.querySelectorAll('button, a, input[type="button"]')).find((el) =>
+                      /select a different size/i.test((el.textContent || el.value || '').trim())
+                    );
+                    if (diffSizeBtn && !diffSizeBtn.disabled) {
+                      diffSizeBtn.click();
+                      await new Promise((r) => setTimeout(r, 450));
+                      const trimPattern = trimStr.startsWith('5.5') ? /5\.5\s*x\s*8\.5/i : /5\s*x\s*8/i;
+                      const sizeMatch = Array.from(document.querySelectorAll('button, label, a, div[role="button"]')).find((el) =>
+                        trimPattern.test((el.textContent || '').trim()) && (el.textContent || '').length < 60
+                      );
+                      if (sizeMatch) {
+                        sizeMatch.click();
+                        filled.push(`Trim Size: ${trimStr}`);
+                        await new Promise((r) => setTimeout(r, 300));
+                      }
+                    }
+                  }
+
+                  // Paperback 4: Bleed & Cover Finish
                   const wantBleed = /bleed/i.test(String(b.paperback?.bleed || 'No Bleed')) && !/^no\s/i.test(String(b.paperback?.bleed || 'No Bleed'));
                   clickRadioOrCheckbox([], [wantBleed ? /^bleed\s*\(pdf only\)/i : /^no bleed$/i], `Bleed: ${wantBleed ? 'Bleed' : 'No Bleed'}`);
 
@@ -855,16 +955,20 @@ async function processNextJob() {
                     ? (Math.max(2.99, Math.round(Number(b.listPriceGbp) * 1.28) - 0.01)).toFixed(2)
                     : Number(b.listPriceGbp).toFixed(2);
 
-                  // Find the primary row (the row containing "Base all marketplaces on this price" or Amazon.co.uk / Amazon.com)
-                  const rows = Array.from(document.querySelectorAll('tr, div[class*="marketplace" i]'));
+                  // Find the deepest/smallest primary table row containing "Base all marketplaces on this price" or Amazon.co.uk
+                  const trRows = Array.from(document.querySelectorAll('tr'));
+                  const findPriceInputInRow = (row) =>
+                    row ? row.querySelector('input[type="text"], input[type="number"], input:not([type]):not([disabled])') : null;
+
                   let targetPriceInput = null;
-                  const primaryRow = rows.find((r) => /base all marketplaces on this price/i.test(r.textContent || ''));
+                  const primaryRow = trRows.find((r) => /base all marketplaces on this price/i.test(r.textContent || '') && findPriceInputInRow(r));
                   if (primaryRow) {
-                    targetPriceInput = primaryRow.querySelector('input[type="text"], input[type="number"], input:not([type])');
+                    targetPriceInput = findPriceInputInRow(primaryRow);
                   }
                   if (!targetPriceInput) {
-                    const ukRow = rows.find((r) => /amazon\.co\.uk/i.test(r.textContent || '') && r.querySelector('input'));
-                    if (ukRow) targetPriceInput = ukRow.querySelector('input[type="text"], input[type="number"], input:not([type])');
+                    const preferredNeedle = isUsPrimary ? /amazon\.com(?!\.)/i : /amazon\.co\.uk/i;
+                    const mpRow = trRows.find((r) => preferredNeedle.test(r.textContent || '') && findPriceInputInRow(r));
+                    if (mpRow) targetPriceInput = findPriceInputInRow(mpRow);
                   }
 
                   if (targetPriceInput) {

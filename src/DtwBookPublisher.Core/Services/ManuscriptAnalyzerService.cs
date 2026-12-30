@@ -116,10 +116,15 @@ public static partial class ManuscriptAnalyzerService
     public static AiDisclosureSuggestion SuggestAiDisclosure(BookProject? project)
     {
         var coverPath = project?.Assets?.CoverPath ?? string.Empty;
-        var coverLooksAi = !string.IsNullOrWhiteSpace(coverPath)
-            && (coverPath.Contains("gemini", StringComparison.OrdinalIgnoreCase)
-                || coverPath.Contains("cover-gen", StringComparison.OrdinalIgnoreCase)
-                || coverPath.Contains("ai", StringComparison.OrdinalIgnoreCase));
+        var coverFileName = string.IsNullOrWhiteSpace(coverPath) ? string.Empty : Path.GetFileName(coverPath);
+        // Only infer AI-generated cover from explicit Gemini/AI cover capture paths — NEVER match generic substrings like "ai" inside "MainCover.jpg" or "Paintings".
+        var coverLooksAi = !string.IsNullOrWhiteSpace(coverFileName)
+            && (coverFileName.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+                || coverFileName.Contains("cover-gen", StringComparison.OrdinalIgnoreCase)
+                || coverFileName.Contains("ai-generated", StringComparison.OrdinalIgnoreCase)
+                || coverFileName.Contains("ai_generated", StringComparison.OrdinalIgnoreCase)
+                || (coverPath.Contains(@"DtwBookPublisher\covers", StringComparison.OrdinalIgnoreCase)
+                    && coverFileName.StartsWith("cover-", StringComparison.OrdinalIgnoreCase)));
 
         var textLevel = string.IsNullOrWhiteSpace(project?.Metadata?.AiDisclosure?.Text)
             ? "None"
