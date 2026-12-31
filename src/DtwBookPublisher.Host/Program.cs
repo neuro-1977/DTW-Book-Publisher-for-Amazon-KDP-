@@ -58,7 +58,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "1.0.0";
+        const string appVersion = "1.1.0";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
@@ -136,8 +136,200 @@ public static class Program
             var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
             if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
             var outPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{safeTitle}.epub");
-            var res = EpubExporterService.Export(project, req.Content ?? string.Empty, outPath, req.Theme ?? "classic");
+            var res = EpubExporterService.Export(project, req.Content ?? string.Empty, outPath, req.Theme ?? "classic", req.ContentHtml);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/manuscript/export-rtf", (ExportRichRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
+            var outPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{safeTitle}.rtf");
+            try
+            {
+                var saved = ManuscriptService.Save(outPath, req.Content ?? string.Empty, req.ContentHtml, project.ProjectId);
+                return Results.Ok(new
+                {
+                    ok = true,
+                    outputPath = saved.FilePath,
+                    wordCount = saved.WordCount,
+                    message = $"Exported format-preserving Rich Text (.rtf) to {saved.FilePath}"
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/manuscript/export-pdf", (ExportRichRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
+            var outPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{safeTitle}-print.pdf");
+            var source = !string.IsNullOrWhiteSpace(req.ContentHtml) ? req.ContentHtml! : (req.Content ?? string.Empty);
+            var res = PrintPdfExporterService.Export(project, source, outPath);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/manuscript/export-html", (ExportRichRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
+            var dir = ManuscriptService.GetDefaultManuscriptsDirectory();
+            KdpAutomationService.ValidateUserDataDirectory(dir);
+            Directory.CreateDirectory(dir);
+            var outPath = Path.Combine(dir, $"{safeTitle}.html");
+            var author = $"{project.Metadata.AuthorFirstName} {project.Metadata.AuthorLastName}".Trim();
+            var bodyHtml = !string.IsNullOrWhiteSpace(req.ContentHtml)
+                ? req.ContentHtml!
+                : RichFormatConverter.PlainTextToRichHtml(req.Content);
+            var htmlDoc = RichFormatConverter.BuildStandaloneHtmlDocument(project.Metadata.Title ?? "Untitled Manuscript", author, bodyHtml);
+            File.WriteAllText(outPath, htmlDoc, new System.Text.UTF8Encoding(false));
+            return Results.Ok(new
+            {
+                ok = true,
+                outputPath = outPath,
+                message = $"Exported standalone HTML book to {outPath}"
+            });
+        });
+
+        app.MapPost("/api/manuscript/export-md", (ExportRichRequest req) =>
+        {
+            var project = req.Project ?? new BookProject();
+            var safeTitle = string.Concat((project.Metadata.Title ?? "book").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim(' ', '.');
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = project.ProjectId;
+            var dir = ManuscriptService.GetDefaultManuscriptsDirectory();
+            KdpAutomationService.ValidateUserDataDirectory(dir);
+            Directory.CreateDirectory(dir);
+            var outPath = Path.Combine(dir, $"{safeTitle}.md");
+            var blocks = !string.IsNullOrWhiteSpace(req.ContentHtml)
+                ? RichFormatConverter.ParseHtmlToBlocks(req.ContentHtml!)
+                : RichFormatConverter.ParsePlainTextToBlocks(req.Content ?? string.Empty);
+            var md = RichFormatConverter.BlocksToMarkdown(blocks);
+            File.WriteAllText(outPath, md, new System.Text.UTF8Encoding(false));
+            return Results.Ok(new
+            {
+                ok = true,
+                outputPath = outPath,
+                message = $"Exported Markdown (.md) manuscript to {outPath}"
+            });
+        });
+
+        app.MapPost("/api/manuscript/clean-paste", (CleanPasteRequest req) =>
+        {
+            var cleanedHtml = !string.IsNullOrWhiteSpace(req.Html)
+                ? RichFormatConverter.SanitizeRichHtml(req.Html)
+                : RichFormatConverter.PlainTextToRichHtml(req.Plain);
+            var plain = RichFormatConverter.RichHtmlToPlainText(cleanedHtml);
+            return Results.Ok(new { ok = true, html = cleanedHtml, plain });
+        });
+
+        app.MapPost("/api/editorial/review-chapter", async (ChapterReviewRequest req, GeminiPartnerService partner, ProjectStore store, CancellationToken ct) =>
+        {
+            var proj = !string.IsNullOrWhiteSpace(req.Project?.ProjectId)
+                ? (store.GetProject(req.Project.ProjectId) ?? req.Project)
+                : (req.Project ?? new BookProject());
+            if (req.Project?.CraftPreferences is not null)
+                proj.CraftPreferences = req.Project.CraftPreferences;
+
+            var res = await partner.ReviewChapterWithCacheAsync(
+                proj,
+                req.ChapterKey ?? "full",
+                req.ChapterHeading ?? "Chapter",
+                req.ChapterText ?? string.Empty,
+                req.Provider ?? proj.CraftPreferences?.PreferredAiProvider ?? "auto",
+                req.ForceRefresh,
+                store,
+                ct).ConfigureAwait(false);
+            return Results.Ok(res);
+        });
+
+        app.MapPost("/api/editorial/apply-patch", (ApplyPatchRequest req, ProjectStore store) =>
+        {
+            var proj = !string.IsNullOrWhiteSpace(req.ProjectId) ? store.GetProject(req.ProjectId) : null;
+            if (proj is null)
+                return Results.NotFound(new { ok = false, error = "Project not found." });
+
+            var cacheKey = $"{(string.IsNullOrWhiteSpace(req.ChapterKey) ? "full" : req.ChapterKey)}:{req.SectionSha256}";
+            EditorialPatchOp? op = null;
+            if (proj.ReviewCache.TryGetValue(cacheKey, out var cached))
+            {
+                op = cached.PatchOps.FirstOrDefault(o => string.Equals(o.Id, req.PatchOpId, StringComparison.OrdinalIgnoreCase));
+            }
+            op ??= req.Op;
+            if (op is null)
+                return Results.BadRequest(new { ok = false, error = "Suggestion op not found." });
+
+            // Always archive a non-destructive Time Machine snapshot BEFORE applying any splice!
+            var snap = store.ArchiveRevisionSnapshot(
+                proj,
+                req.ChapterHeading ?? "Chapter",
+                $"Before applying suggestion ({op.Reason}): \"{op.Anchor[..Math.Min(42, op.Anchor.Length)]}\"",
+                req.ChapterText ?? string.Empty,
+                req.ChapterHtml);
+
+            if (!EditorialPatchService.TryApplyExactSplice(
+                    req.ChapterText ?? string.Empty,
+                    req.ChapterHtml,
+                    op,
+                    out var updatedText,
+                    out var updatedHtml,
+                    out var err))
+            {
+                return Results.BadRequest(new { ok = false, error = err, snapshot = snap });
+            }
+
+            if (proj.ReviewCache.TryGetValue(cacheKey, out var entry))
+            {
+                var target = entry.PatchOps.FirstOrDefault(o => string.Equals(o.Id, op.Id, StringComparison.OrdinalIgnoreCase));
+                if (target is not null) target.Status = "applied";
+                store.SaveProject(proj);
+            }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                updatedText,
+                updatedHtml,
+                snapshot = snap,
+                message = "Applied suggestion cleanly (previous wording saved to Revision Time Machine)."
+            });
+        });
+
+        app.MapPost("/api/editorial/dismiss-patch", (DismissPatchRequest req, ProjectStore store) =>
+        {
+            var proj = !string.IsNullOrWhiteSpace(req.ProjectId) ? store.GetProject(req.ProjectId) : null;
+            if (proj is null) return Results.NotFound(new { ok = false });
+
+            var cacheKey = $"{(string.IsNullOrWhiteSpace(req.ChapterKey) ? "full" : req.ChapterKey)}:{req.SectionSha256}";
+            if (proj.ReviewCache.TryGetValue(cacheKey, out var entry))
+            {
+                var target = entry.PatchOps.FirstOrDefault(o => string.Equals(o.Id, req.PatchOpId, StringComparison.OrdinalIgnoreCase));
+                if (target is not null) target.Status = "dismissed";
+                store.SaveProject(proj);
+            }
+            return Results.Ok(new { ok = true });
+        });
+
+        app.MapPost("/api/revisions/snapshot", (CreateSnapshotRequest req, ProjectStore store) =>
+        {
+            var proj = !string.IsNullOrWhiteSpace(req.ProjectId) ? store.GetProject(req.ProjectId) : null;
+            if (proj is null) return Results.NotFound(new { ok = false, error = "Project not found." });
+            var snap = store.ArchiveRevisionSnapshot(proj, req.ChapterHeading ?? "Full Manuscript", req.Note ?? "Manual checkpoint", req.Content ?? string.Empty, req.ContentHtml);
+            return Results.Ok(new { ok = true, snapshot = snap, snapshots = proj.RevisionSnapshots });
+        });
+
+        app.MapPost("/api/revisions/restore", (RestoreSnapshotRequest req, ProjectStore store) =>
+        {
+            var proj = !string.IsNullOrWhiteSpace(req.ProjectId) ? store.GetProject(req.ProjectId) : null;
+            if (proj is null) return Results.NotFound(new { ok = false, error = "Project not found." });
+            var snap = store.FindRevisionSnapshot(proj, req.SnapshotId ?? string.Empty);
+            if (snap is null) return Results.NotFound(new { ok = false, error = "Revision snapshot not found." });
+            return Results.Ok(new { ok = true, snapshot = snap });
         });
 
         app.MapGet("/api/kdp/guard-status", (KdpDomSelectors selectors, ProjectStore store) => Results.Ok(new
@@ -260,7 +452,7 @@ public static class Program
             }
         });
 
-        app.MapPost("/api/manuscript/save", (SaveManuscriptRequest request) =>
+        app.MapPost("/api/manuscript/save", (SaveManuscriptRequest request, ProjectStore store) =>
         {
             try
             {
@@ -268,7 +460,16 @@ public static class Program
                     ? ManuscriptService.GetDefaultManuscriptPath(request.ProjectId ?? string.Empty)
                     : request.FilePath.Trim();
 
-                var saved = ManuscriptService.Save(targetPath, request.Content ?? string.Empty);
+                if (request.CreateSnapshot && !string.IsNullOrWhiteSpace(request.ProjectId))
+                {
+                    var proj = store.GetProject(request.ProjectId);
+                    if (proj is not null && !string.IsNullOrWhiteSpace(request.PreviousContent))
+                    {
+                        store.ArchiveRevisionSnapshot(proj, request.ChapterHeading ?? "Full Manuscript", "Before manual save", request.PreviousContent, request.PreviousContentHtml);
+                    }
+                }
+
+                var saved = ManuscriptService.Save(targetPath, request.Content ?? string.Empty, request.ContentHtml, request.ProjectId);
                 return Results.Ok(saved);
             }
             catch (Exception ex)
@@ -675,7 +876,7 @@ public static class Program
             {
                 var doc = ManuscriptService.Load(full);
                 var docxPath = Path.Combine(ManuscriptService.GetDefaultManuscriptsDirectory(), $"{proj.ProjectId}.docx");
-                ManuscriptService.Save(docxPath, doc.Content);
+                ManuscriptService.Save(docxPath, doc.Content, doc.ContentHtml, proj.ProjectId);
                 uploadPath = docxPath;
                 ext = ".docx";
             }
@@ -948,7 +1149,15 @@ public static class Program
     private sealed record PickFileRequest(string Kind);
     private sealed record RenderPromptRequest(string PromptId, BookProject? Project, string? Excerpt);
     private sealed record OpenGeminiRequest(string? Prompt);
-    private sealed record SaveManuscriptRequest(string? ProjectId, string? FilePath, string? Content);
+    private sealed record SaveManuscriptRequest(
+        string? ProjectId,
+        string? FilePath,
+        string? Content,
+        string? ContentHtml = null,
+        bool CreateSnapshot = false,
+        string? ChapterHeading = null,
+        string? PreviousContent = null,
+        string? PreviousContentHtml = null);
     private sealed record InlineAssistRequest(string? Mode, string? SelectedText, BookProject? Project, string? SurroundingContext);
     private sealed record AnalyzeManuscriptRequest(string? Content, BookProject? Project);
     private sealed record WarmupSessionRequest(string? Mode, BookProject? Project);
@@ -959,5 +1168,12 @@ public static class Program
     private sealed record PortableExportRequest(string? TargetRoot, string? Theme, bool IncludeInstaller = true);
     private sealed record PortableImportRequest(string? SourceRoot);
     private sealed record PreflightRequest(BookProject? Project, int WordCount);
-    private sealed record ExportEpubRequest(BookProject? Project, string? Content, string? Theme);
+    private sealed record ExportEpubRequest(BookProject? Project, string? Content, string? Theme, string? ContentHtml = null);
+    private sealed record ExportRichRequest(BookProject? Project, string? Content, string? ContentHtml = null);
+    private sealed record CleanPasteRequest(string? Html, string? Plain);
+    private sealed record ChapterReviewRequest(BookProject? Project, string? ChapterKey, string? ChapterHeading, string? ChapterText, string? Provider = "auto", bool ForceRefresh = false);
+    private sealed record ApplyPatchRequest(string? ProjectId, string? ChapterKey, string? ChapterHeading, string? SectionSha256, string? PatchOpId, string? ChapterText, string? ChapterHtml, EditorialPatchOp? Op = null);
+    private sealed record DismissPatchRequest(string? ProjectId, string? ChapterKey, string? SectionSha256, string? PatchOpId);
+    private sealed record CreateSnapshotRequest(string? ProjectId, string? ChapterHeading, string? Note, string? Content, string? ContentHtml = null);
+    private sealed record RestoreSnapshotRequest(string? ProjectId, string? SnapshotId);
 }

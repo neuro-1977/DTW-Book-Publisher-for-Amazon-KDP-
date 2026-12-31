@@ -126,6 +126,47 @@ public sealed class ProjectStore
         return true;
     }
 
+    /// <summary>
+    /// Non-destructive Time Machine snapshot (modeled on Serenity's bookshelf-revision-archive).
+    /// Archives the previous chapter/manuscript body before applying edits or editorial suggestions.
+    /// </summary>
+    public ChapterRevisionSnapshot ArchiveRevisionSnapshot(
+        BookProject project,
+        string chapterHeading,
+        string note,
+        string content,
+        string? contentHtml = null)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        project.RevisionSnapshots ??= [];
+
+        var snapshot = new ChapterRevisionSnapshot
+        {
+            SnapshotId = Guid.NewGuid().ToString("N")[..10],
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            ChapterHeading = string.IsNullOrWhiteSpace(chapterHeading) ? "Full Manuscript" : chapterHeading.Trim(),
+            Note = string.IsNullOrWhiteSpace(note) ? "Saved snapshot" : note.Trim(),
+            Content = content ?? string.Empty,
+            ContentHtml = contentHtml ?? string.Empty,
+            WordCount = ManuscriptService.CountWords(content)
+        };
+
+        project.RevisionSnapshots.Insert(0, snapshot);
+        if (project.RevisionSnapshots.Count > 60)
+        {
+            project.RevisionSnapshots = project.RevisionSnapshots.Take(60).ToList();
+        }
+
+        SaveProject(project);
+        return snapshot;
+    }
+
+    public ChapterRevisionSnapshot? FindRevisionSnapshot(BookProject project, string snapshotId)
+    {
+        return project?.RevisionSnapshots?.FirstOrDefault(s =>
+            string.Equals(s.SnapshotId, snapshotId, StringComparison.OrdinalIgnoreCase));
+    }
+
     private bool TryResolveProjectFilePath(string projectId, out string path)
     {
         path = string.Empty;

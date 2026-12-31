@@ -25,6 +25,8 @@ async function sendHeartbeat() {
     const summary = tabs
       .filter((t) => typeof t.url === 'string' && (
         t.url.startsWith('https://gemini.google.com') ||
+        t.url.startsWith('https://chatgpt.com') ||
+        t.url.startsWith('https://claude.ai') ||
         t.url.startsWith('https://kdp.amazon.com') ||
         t.url.startsWith('https://kdpreports.amazon.com')
       ))
@@ -36,7 +38,7 @@ async function sendHeartbeat() {
       }));
 
     await postJson('/api/extension/heartbeat', {
-      version: '1.0.0',
+      version: '1.1.0',
       tabs: summary,
     });
   } catch {
@@ -231,6 +233,156 @@ async function runGeminiScript(tabId, action, promptText) {
   return result || { ok: false, error: 'No result from Chrome tab script.' };
 }
 
+async function runGenericAiProviderScript(tabId, provider, mode, promptText) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    args: [provider, mode, promptText || ''],
+    func: async (prov, actionMode, prompt) => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      function findComposer() {
+        if (prov === 'chatgpt') {
+          return (
+            document.querySelector('#prompt-textarea') ||
+            document.querySelector('div[contenteditable="true"][id*="prompt"]') ||
+            document.querySelector('textarea[data-id="root"]') ||
+            document.querySelector('div[contenteditable="true"]')
+          );
+        }
+        if (prov === 'claude') {
+          return (
+            document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+            document.querySelector('div[contenteditable="true"][role="textbox"]') ||
+            document.querySelector('fieldset div[contenteditable="true"]')
+          );
+        }
+        return (
+          document.querySelector('rich-textarea div[contenteditable="true"]') ||
+          document.querySelector('div[contenteditable="true"][role="textbox"]') ||
+          document.querySelector('textarea')
+        );
+      }
+
+      function setComposerText(el, text) {
+        el.focus();
+        if (el.tagName === 'TEXTAREA') {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, text);
+          else el.value = text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          el.textContent = text;
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+      }
+
+      function clickSend() {
+        const selectors = prov === 'chatgpt'
+          ? ['button[data-testid="send-button"]', 'button[aria-label*="Send" i]']
+          : prov === 'claude'
+            ? ['button[aria-label*="Send Message" i]', 'button[aria-label*="Send" i]', 'button[type="submit"]']
+            : ['button[aria-label*="Send" i]', 'button[data-testid="send-button"]', 'button.send-button'];
+        for (const sel of selectors) {
+          const btn = document.querySelector(sel);
+          if (btn && !btn.disabled) {
+            btn.click();
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function getResponses() {
+        if (prov === 'chatgpt') {
+          return Array.from(document.querySelectorAll('[data-message-author-role="assistant"], article .markdown'));
+        }
+        if (prov === 'claude') {
+          return Array.from(document.querySelectorAll('[data-testid="assistant-message"], .font-claude-message, .font-claude-response'));
+        }
+        return Array.from(document.querySelectorAll('message-content, .model-response-text, model-response'));
+      }
+
+      const composer = findComposer();
+      if (!composer) {
+        return { ok: false, error: `Could not find ${prov} prompt box (make sure you are signed into ${prov} in Chrome, or switch AI provider).` };
+      }
+
+      const priorCount = getResponses().length;
+      if (prompt) {
+        setComposerText(composer, prompt);
+        await sleep(350);
+      }
+
+      if (actionMode === 'ai-prefill') {
+        return { ok: true, prefilled: true, reply: `Prefilled prompt directly inside your logged-in ${prov} tab.`, error: `provider:${prov}` };
+      }
+
+      if (!clickSend()) {
+        composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      }
+
+      const deadline = Date.now() + 80000;
+      let lastText = '';
+      let stableSince = 0;
+      while (Date.now() < deadline) {
+        await sleep(750);
+        const bodyText = (document.body?.innerText || '').toLowerCase();
+        if (bodyText.includes('reached your limit') || bodyText.includes('message limit reached') || bodyText.includes('usage limit reached')) {
+          return { ok: false, error: `${prov} reached its free-tier cap. Switch AI Provider to another logged-in tab (Gemini, ChatGPT, or Claude) and click Check Chapter again.` };
+        }
+        const resps = getResponses();
+        if (resps.length <= priorCount) continue;
+        const latest = (resps[resps.length - 1].innerText || '').trim();
+        if (latest.length < 15) continue;
+        const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid="stop-button"]');
+        const generating = stopBtn && stopBtn.offsetParent !== null;
+        if (latest === lastText && !generating) {
+          if (!stableSince) stableSince = Date.now();
+          if (Date.now() - stableSince >= 2200) {
+            return { ok: true, reply: latest, error: `provider:${prov}` };
+          }
+        } else {
+          lastText = latest;
+          stableSince = 0;
+        }
+      }
+
+      return lastText
+        ? { ok: true, reply: lastText, error: `provider:${prov}` }
+        : { ok: false, error: `Timed out waiting for ${prov} response in Chrome.` };
+    },
+  });
+  return result || { ok: false, error: `No result from ${provider} tab.` };
+}
+
+async function resolveProviderTab(requestedMode) {
+  const pref = (requestedMode || 'auto').toLowerCase();
+  const providerUrls = {
+    gemini: { prefix: 'https://gemini.google.com', url: 'https://gemini.google.com/' },
+    chatgpt: { prefix: 'https://chatgpt.com', url: 'https://chatgpt.com/' },
+    claude: { prefix: 'https://claude.ai', url: 'https://claude.ai/' },
+  };
+
+  if (pref !== 'auto' && providerUrls[pref]) {
+    const tab = await getOrOpenTabInCurrentWindow(providerUrls[pref].prefix, providerUrls[pref].url);
+    return { provider: pref, tab };
+  }
+
+  // Auto mode: prefer an ALREADY-OPEN AI tab (gemini -> chatgpt -> claude) so zero extra tabs open
+  const tabs = await chrome.tabs.query({});
+  for (const name of ['gemini', 'chatgpt', 'claude']) {
+    const found = tabs.find((t) => typeof t.url === 'string' && t.url.startsWith(providerUrls[name].prefix));
+    if (found && found.id) {
+      await chrome.tabs.update(found.id, { active: true });
+      if (found.windowId) await chrome.windows.update(found.windowId, { focused: true }).catch(() => {});
+      return { provider: name, tab: found };
+    }
+  }
+
+  const fallback = await getOrOpenTabInCurrentWindow(providerUrls.gemini.prefix, providerUrls.gemini.url);
+  return { provider: 'gemini', tab: fallback };
+}
+
 async function processNextJob() {
   if (busy) return;
   busy = true;
@@ -240,7 +392,10 @@ async function processNextJob() {
 
     let result = { ok: false, error: 'Unsupported job action.' };
     try {
-      if (job.action === 'gemini-ask' || job.action === 'gemini-prefill' || job.action === 'gemini-generate-cover' || job.action === 'gemini-capture-existing-cover') {
+      if (job.action === 'ai-ask' || job.action === 'ai-prefill') {
+        const { provider, tab } = await resolveProviderTab(job.mode || 'auto');
+        result = await runGenericAiProviderScript(tab.id, provider, job.action, job.prompt || '');
+      } else if (job.action === 'gemini-ask' || job.action === 'gemini-prefill' || job.action === 'gemini-generate-cover' || job.action === 'gemini-capture-existing-cover') {
         const tab = await getOrOpenTabInCurrentWindow('https://gemini.google.com', 'https://gemini.google.com/');
         result = await runGeminiScript(tab.id, job.action, job.prompt || '');
       } else if (job.action === 'warmup-tabs') {

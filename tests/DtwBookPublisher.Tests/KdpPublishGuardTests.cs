@@ -610,4 +610,200 @@ public sealed class KdpPublishGuardTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void RichFormatConverter_RoundTripsRtfDocxMarkdownAndStandaloneHtmlPreservingFormatting()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-rich-rt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            const string richHtml = """
+                <h1 style="text-align:center">Chapter One: The Brass Lantern</h1>
+                <p>She held the <strong>heavy</strong> lantern — <em>“quietly,”</em> she whispered — with <u>steady</u> hands.</p>
+                <blockquote>A letter left on the kitchen table before dawn.</blockquote>
+                <ul><li>Harbour key</li><li>Tide table</li></ul>
+                <hr class="scene-break"/>
+                <div class="page-break" data-page-break="true"></div>
+                <p>Morning broke across the sea wall.</p>
+                """;
+
+            // 1. Round-trip RTF
+            var rtfPath = Path.Combine(tempDir, "novel.rtf");
+            var savedRtf = ManuscriptService.Save(rtfPath, string.Empty, richHtml);
+            Assert.Equal("rtf", savedRtf.Format);
+            var loadedRtf = ManuscriptService.Load(rtfPath);
+            Assert.Contains("<strong>heavy</strong>", loadedRtf.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<em>", loadedRtf.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<u>steady</u>", loadedRtf.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("—", loadedRtf.Content, StringComparison.Ordinal);
+            Assert.Contains("page-break", loadedRtf.ContentHtml, StringComparison.Ordinal);
+
+            // 2. Round-trip OpenXML DOCX
+            var docxPath = Path.Combine(tempDir, "novel.docx");
+            var savedDocx = ManuscriptService.Save(docxPath, string.Empty, richHtml);
+            Assert.Equal("docx", savedDocx.Format);
+            var loadedDocx = ManuscriptService.Load(docxPath);
+            Assert.Contains("<h1", loadedDocx.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<strong>heavy</strong>", loadedDocx.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<u>steady</u>", loadedDocx.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<blockquote>", loadedDocx.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("<li>Harbour key</li>", loadedDocx.ContentHtml, StringComparison.Ordinal);
+            Assert.Contains("page-break", loadedDocx.ContentHtml, StringComparison.Ordinal);
+
+            // 3. Markdown & Standalone HTML exports
+            var blocks = RichFormatConverter.ParseHtmlToBlocks(richHtml);
+            var md = RichFormatConverter.BlocksToMarkdown(blocks);
+            Assert.Contains("# Chapter One: The Brass Lantern", md, StringComparison.Ordinal);
+            Assert.Contains("**heavy**", md, StringComparison.Ordinal);
+            Assert.Contains("> A letter left on the kitchen table", md, StringComparison.Ordinal);
+            Assert.Contains("- Harbour key", md, StringComparison.Ordinal);
+
+            var standaloneHtml = RichFormatConverter.BuildStandaloneHtmlDocument("The Brass Lantern", "Eleanor Vance", richHtml);
+            Assert.Contains("<!DOCTYPE html>", standaloneHtml, StringComparison.Ordinal);
+            Assert.Contains("The Brass Lantern", standaloneHtml, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PrintPdfExporterService_GeneratesValidKdpPaperbackPdf()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-pdf-export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var pdfPath = Path.Combine(tempDir, "paperback-print.pdf");
+            var book = new BookProject
+            {
+                Format = "paperback",
+                Metadata = new BookMetadata
+                {
+                    Title = "Harbour Fog",
+                    AuthorFirstName = "Eleanor",
+                    AuthorLastName = "Vance"
+                },
+                Paperback = new PaperbackOptions { TrimSize = "6 x 9 in" }
+            };
+            const string html = "<h1>Chapter 1</h1><p>The fog rolled quietly over the quay.</p><div class=\"page-break\" data-page-break=\"true\"></div><h1>Chapter 2</h1><p>Dawn lit the brass lantern.</p>";
+
+            var res = PrintPdfExporterService.Export(book, html, pdfPath);
+            Assert.True(res.Ok);
+            Assert.True(File.Exists(pdfPath));
+            Assert.True(res.PageCount >= 2);
+            var rawHeader = System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(pdfPath), 0, 8);
+            Assert.StartsWith("%PDF-1.4", rawHeader, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ManuscriptAnalyzer_PreFlightDetectsOverlapsStemsOrphansStrayNotesAndSpellingDrift()
+    {
+        const string manuscript = """
+            Chapter 1: Low Tide
+
+            The wind rattled the harbour shutters before Sarah Whitmore even reached the kettle.
+            Sarah checked the tide ledger and spotted [TODO: verify ferry departure time].
+            She walked out onto the wet cobblestones listening to the gulls wheel overhead in the cold mist.
+
+            Chapter 2: High Water
+
+            "No," Sara Whitmore replied quickly.
+            The wind rattled the harbour shutters again while she watched the lantern flicker.
+            She walked out onto the wet cobblestones listening to the gulls wheel overhead in the cold mist.
+            """;
+
+        var result = ManuscriptAnalyzerService.Analyze(manuscript);
+        Assert.NotNull(result.PreFlight);
+        var pf = result.PreFlight!;
+        Assert.True(pf.OverlapCount >= 1, "Expected chapter-boundary copy-paste overlap warning.");
+        Assert.True(pf.OrphanOrStrayCount >= 2, "Expected both orphan dialogue opener and stray [TODO] note.");
+        Assert.Contains(pf.Issues, i => i.Category == "stray-note");
+        Assert.Contains(pf.Issues, i => i.Category == "orphan-dialogue");
+        Assert.Contains(pf.Issues, i => i.Category == "spelling-drift");
+        Assert.NotEmpty(pf.LivingCast);
+    }
+
+    [Fact]
+    public void EditorialPatchService_ParsesInnerDialogueQuotesAndAppliesExactSplice()
+    {
+        const string chapterText = "Clara stepped onto the pier. \"Hold the lantern high,\" she whispered softly. The tide was turning.";
+        const string chapterHtml = "<p>Clara stepped onto the pier. \"Hold the lantern high,\" she whispered softly. The tide was turning.</p>";
+        const string rawAiReply = """
+            VERDICT: SUGGESTIONS
+            PATCH_OPS:
+            - OP: REPLACE
+              ANCHOR: ""Hold the lantern high," she whispered softly."
+              SUGGESTION: ""Hold the lantern steady," she whispered."
+              REASON: pacing
+            - OP: DELETE
+              ANCHOR: "The tide was turning."
+              SUGGESTION: ""
+              REASON: clarity
+            """;
+
+        var ops = EditorialPatchService.ParsePatchOps(rawAiReply, out var verdict);
+        Assert.Equal("SUGGESTIONS", verdict);
+        Assert.Equal(2, ops.Count);
+        Assert.Equal("\"Hold the lantern high,\" she whispered softly.", ops[0].Anchor);
+        Assert.Equal("\"Hold the lantern steady,\" she whispered.", ops[0].Suggestion);
+
+        var ok = EditorialPatchService.TryApplyExactSplice(
+            chapterText,
+            chapterHtml,
+            ops[0],
+            out var nextText,
+            out var nextHtml,
+            out var err);
+        Assert.True(ok, err);
+        Assert.Contains("\"Hold the lantern steady,\" she whispered.", nextText, StringComparison.Ordinal);
+        Assert.Contains("\"Hold the lantern steady,\" she whispered.", System.Net.WebUtility.HtmlDecode(nextHtml), StringComparison.Ordinal);
+        Assert.Contains("Clara stepped onto the pier.", nextText, StringComparison.Ordinal);
+
+        // Deterministic SHA-256 gating changes when text changes
+        var shaBefore = EditorialPatchService.ComputeSectionSha256(chapterText);
+        var shaAfter = EditorialPatchService.ComputeSectionSha256(nextText);
+        Assert.NotEqual(shaBefore, shaAfter);
+    }
+
+    [Fact]
+    public void ProjectStore_ArchivesAndRestoresTimeMachineSnapshots()
+    {
+        var tempStore = Path.Combine(Path.GetTempPath(), "dtw-snap-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProjectStore(tempStore);
+            var proj = store.SaveProject(new BookProject
+            {
+                Metadata = new BookMetadata { Title = "Time Machine Book" }
+            });
+
+            var snap1 = store.ArchiveRevisionSnapshot(proj, "Chapter 1", "Initial draft", "First version text.", "<p>First version text.</p>");
+            var snap2 = store.ArchiveRevisionSnapshot(proj, "Chapter 1", "Before suggestion", "Second version text.", "<p>Second version text.</p>");
+
+            var reloaded = store.GetProject(proj.ProjectId);
+            Assert.NotNull(reloaded);
+            Assert.Equal(2, reloaded!.RevisionSnapshots.Count);
+            Assert.Equal(snap2.SnapshotId, reloaded.RevisionSnapshots[0].SnapshotId);
+
+            var restored = store.FindRevisionSnapshot(reloaded, snap1.SnapshotId);
+            Assert.NotNull(restored);
+            Assert.Equal("First version text.", restored!.Content);
+            Assert.Equal("<p>First version text.</p>", restored.ContentHtml);
+        }
+        finally
+        {
+            if (Directory.Exists(tempStore))
+                Directory.Delete(tempStore, recursive: true);
+        }
+    }
 }

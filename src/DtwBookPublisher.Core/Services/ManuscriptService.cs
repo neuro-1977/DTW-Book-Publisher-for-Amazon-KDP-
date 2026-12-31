@@ -12,7 +12,9 @@ public sealed record ManuscriptDocument(
     string Format,
     string Content,
     int WordCount,
-    bool ExistsOnDisk);
+    bool ExistsOnDisk,
+    string ContentHtml = "",
+    string OriginalBackupPath = "");
 
 /// <summary>
 /// Native C#/.NET multi-format manuscript reader and writer.
@@ -53,27 +55,95 @@ public static partial class ManuscriptService
         var ext = Path.GetExtension(fullPath).ToLowerInvariant();
         if (!File.Exists(fullPath))
         {
-            return new ManuscriptDocument(fullPath, ext.TrimStart('.'), string.Empty, 0, false);
+            return new ManuscriptDocument(fullPath, ext.TrimStart('.'), string.Empty, 0, false, string.Empty, string.Empty);
         }
 
-        var text = ext switch
-        {
-            ".pdf" => ReadPdfText(fullPath),
-            ".docx" => ReadDocxText(fullPath),
-            ".epub" => ReadEpubText(fullPath),
-            ".odt" => ReadOdtText(fullPath),
-            ".rtf" => ReadRtfText(fullPath),
-            ".html" or ".htm" => ReadHtmlText(File.ReadAllText(fullPath, Encoding.UTF8)),
-            ".txt" or ".md" => File.ReadAllText(fullPath, Encoding.UTF8),
-            _ => throw new NotSupportedException(
-                $"Unsupported manuscript format '{ext}'. Supported formats: {string.Join(", ", SupportedReadExtensions)}.")
-        };
+        string normalized;
+        string contentHtml;
 
-        var normalized = CleanImportedManuscript(text);
-        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true);
+        switch (ext)
+        {
+            case ".rtf":
+            {
+                var blocks = RichFormatConverter.ParseRtfToBlocks(File.ReadAllText(fullPath, Encoding.Latin1));
+                contentHtml = RichFormatConverter.BlocksToHtml(blocks);
+                normalized = CleanImportedManuscript(RichFormatConverter.BlocksToPlainText(blocks));
+                break;
+            }
+            case ".docx":
+            {
+                var blocks = RichFormatConverter.ReadDocxToBlocks(fullPath);
+                contentHtml = RichFormatConverter.BlocksToHtml(blocks);
+                normalized = CleanImportedManuscript(RichFormatConverter.BlocksToPlainText(blocks));
+                break;
+            }
+            case ".odt":
+            {
+                var blocks = RichFormatConverter.ReadOdtToBlocks(fullPath);
+                contentHtml = RichFormatConverter.BlocksToHtml(blocks);
+                normalized = CleanImportedManuscript(RichFormatConverter.BlocksToPlainText(blocks));
+                break;
+            }
+            case ".html":
+            case ".htm":
+            {
+                var rawHtml = File.ReadAllText(fullPath, Encoding.UTF8);
+                var blocks = RichFormatConverter.ParseHtmlToBlocks(rawHtml);
+                contentHtml = RichFormatConverter.BlocksToHtml(blocks);
+                normalized = CleanImportedManuscript(RichFormatConverter.BlocksToPlainText(blocks));
+                break;
+            }
+            case ".pdf":
+            {
+                normalized = CleanImportedManuscript(ReadPdfText(fullPath));
+                contentHtml = RichFormatConverter.PlainTextToRichHtml(normalized);
+                break;
+            }
+            case ".epub":
+            {
+                normalized = CleanImportedManuscript(ReadEpubText(fullPath));
+                contentHtml = RichFormatConverter.PlainTextToRichHtml(normalized);
+                break;
+            }
+            case ".txt":
+            case ".md":
+            {
+                normalized = CleanImportedManuscript(File.ReadAllText(fullPath, Encoding.UTF8));
+                contentHtml = RichFormatConverter.PlainTextToRichHtml(normalized);
+                break;
+            }
+            default:
+                throw new NotSupportedException(
+                    $"Unsupported manuscript format '{ext}'. Supported formats: {string.Join(", ", SupportedReadExtensions)}.");
+        }
+
+        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true, contentHtml, string.Empty);
     }
 
-    public static ManuscriptDocument Save(string filePath, string content)
+    public static string EnsureOriginalBackup(string sourceFilePath, string? projectId = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath)) return string.Empty;
+        try
+        {
+            var originalsDir = Path.Combine(GetDefaultManuscriptsDirectory(), "originals");
+            KdpAutomationService.ValidateUserDataDirectory(originalsDir);
+            Directory.CreateDirectory(originalsDir);
+            var safePrefix = Guid.TryParse(projectId, out var g) ? g.ToString("N")[..8] : "orig";
+            var srcName = Path.GetFileName(sourceFilePath);
+            var backupPath = Path.Combine(originalsDir, $"{safePrefix}-{srcName}");
+            if (!File.Exists(backupPath))
+            {
+                File.Copy(sourceFilePath, backupPath, overwrite: false);
+            }
+            return backupPath;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    public static ManuscriptDocument Save(string filePath, string content, string? contentHtml = null, string? projectId = null)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -87,26 +157,46 @@ public static partial class ManuscriptService
         KdpAutomationService.ValidateUserDataDirectory(parentDir);
         Directory.CreateDirectory(parentDir);
 
-        var normalized = (content ?? string.Empty).Replace("\r\n", "\n");
+        // Preserve original file untouched as backup before any first modification
+        var backupPath = File.Exists(fullPath) ? EnsureOriginalBackup(fullPath, projectId) : string.Empty;
+
+        var hasHtml = !string.IsNullOrWhiteSpace(contentHtml);
+        var blocks = hasHtml
+            ? RichFormatConverter.ParseHtmlToBlocks(contentHtml!)
+            : RichFormatConverter.ParsePlainTextToBlocks(content ?? string.Empty);
+        var sanitizedHtml = RichFormatConverter.BlocksToHtml(blocks);
+        var normalized = hasHtml && string.IsNullOrWhiteSpace(content)
+            ? RichFormatConverter.BlocksToPlainText(blocks)
+            : (content ?? string.Empty).Replace("\r\n", "\n");
+
         var ext = Path.GetExtension(fullPath).ToLowerInvariant();
 
         if (ext == ".txt" || ext == ".md")
         {
-            File.WriteAllText(fullPath, normalized.Replace("\n", Environment.NewLine), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var tmp = fullPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+            File.WriteAllText(tmp, normalized.Replace("\n", Environment.NewLine), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tmp, fullPath, overwrite: true);
+        }
+        else if (ext == ".rtf")
+        {
+            var rtf = RichFormatConverter.RichHtmlToRtf(sanitizedHtml);
+            var tmp = fullPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+            File.WriteAllText(tmp, rtf, Encoding.ASCII);
+            File.Move(tmp, fullPath, overwrite: true);
         }
         else
         {
-            // Convert read-only/source formats (.pdf, .epub, .odt, .rtf, .html) to a KDP-ready .docx without overwriting the original source.
+            // Convert read-only/source formats (.pdf, .epub, .odt, .html) to a KDP-ready .docx without overwriting the original source.
             if (ext != ".docx")
             {
                 fullPath = Path.ChangeExtension(fullPath, ".docx");
                 ext = ".docx";
             }
 
-            WriteDocxText(fullPath, normalized);
+            RichFormatConverter.WriteBlocksToDocx(fullPath, blocks);
         }
 
-        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true);
+        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true, sanitizedHtml, backupPath);
     }
 
     public static int CountWords(string? text)

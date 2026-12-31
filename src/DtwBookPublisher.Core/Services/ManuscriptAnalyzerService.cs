@@ -27,6 +27,21 @@ public sealed record AiDisclosureSuggestion(
     string TranslationsLevel,
     string Rationale);
 
+public sealed record PreFlightIssue(
+    string Category, // "overlap" | "opening-stem" | "orphan-dialogue" | "stray-note" | "spelling-drift" | "continuity-gap"
+    string Severity, // "warn" | "info"
+    string Location,
+    string Detail);
+
+public sealed record DeterministicPreFlightReport(
+    int TotalIssues,
+    int OverlapCount,
+    int OpeningStemCount,
+    int OrphanOrStrayCount,
+    int CastConsistencyCount,
+    IReadOnlyList<PreFlightIssue> Issues,
+    IReadOnlyList<LivingCastEntry> LivingCast);
+
 public sealed record ManuscriptAnalysisResult(
     int WordCount,
     int EstimatedReadingMinutes,
@@ -38,7 +53,8 @@ public sealed record ManuscriptAnalysisResult(
     bool ExplicitContentDetected = false,
     string ExplicitContentReason = "No sexually explicit adult content detected.",
     PricingSuggestion? SuggestedPricing = null,
-    AiDisclosureSuggestion? SuggestedAiDisclosure = null);
+    AiDisclosureSuggestion? SuggestedAiDisclosure = null,
+    DeterministicPreFlightReport? PreFlight = null);
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -75,6 +91,7 @@ public static partial class ManuscriptAnalyzerService
         var (explicitDetected, explicitReason) = DetectExplicitContent(text);
         var pricingSuggestion = SuggestPricing(wordCount, project?.Format);
         var aiSuggestion = SuggestAiDisclosure(project);
+        var preFlight = RunDeterministicPreFlight(text, sections, project?.CraftPreferences);
 
         return new ManuscriptAnalysisResult(
             WordCount: wordCount,
@@ -87,7 +104,310 @@ public static partial class ManuscriptAnalyzerService
             ExplicitContentDetected: explicitDetected,
             ExplicitContentReason: explicitReason,
             SuggestedPricing: pricingSuggestion,
-            SuggestedAiDisclosure: aiSuggestion);
+            SuggestedAiDisclosure: aiSuggestion,
+            PreFlight: preFlight);
+    }
+
+    /// <summary>
+    /// 100% offline deterministic C# pre-flight audit ported from Serenity's Rev editorial QA pipeline:
+    /// 1. Chapter-Boundary Overlap Detector (~150w tail of Ch N-1 vs ~150w head of Ch N + doubled endings)
+    /// 2. Repeated Opening-Stem Detector (consecutive 4-word openers + overused 2-word opening frames)
+    /// 3. Orphaned Dialogue & Stray Author-Note Detector ([TODO], Note to self, orphan replies)
+    /// 4. Living Cast & Spelling Consistency Sheet (chapter appearances + Levenshtein<=1 spelling pairs like Sarah/Sara)
+    /// </summary>
+    public static DeterministicPreFlightReport RunDeterministicPreFlight(
+        string text,
+        IReadOnlyList<DetectedSection>? sections = null,
+        AuthorCraftMemory? craft = null)
+    {
+        var issues = new List<PreFlightIssue>();
+        var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Trim();
+        var secList = sections is { Count: > 0 } ? sections : DetectSections(normalized);
+
+        var chapterTexts = new List<(string Heading, string Body)>();
+        if (secList.Count > 0)
+        {
+            foreach (var sec in secList)
+            {
+                var start = Math.Clamp(sec.CharacterOffset, 0, normalized.Length);
+                var end = Math.Clamp(sec.EndOffset, start, normalized.Length);
+                chapterTexts.Add((sec.Heading, normalized[start..end].Trim()));
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(normalized))
+        {
+            chapterTexts.Add(("Manuscript", normalized));
+        }
+
+        // 1. Chapter-Boundary Overlap Detector (last ~150 words of Ch N-1 vs first ~150 words of Ch N)
+        var overlapCount = 0;
+        for (var i = 1; i < chapterTexts.Count; i++)
+        {
+            var prevWords = ExtractProseWords(StripHeadingLine(chapterTexts[i - 1].Body));
+            var currWords = ExtractProseWords(StripHeadingLine(chapterTexts[i].Body));
+            if (prevWords.Length < 12 || currWords.Length < 12) continue;
+
+            var tail = prevWords.Length > 150 ? prevWords[^150..] : prevWords;
+            var head = currWords.Length > 150 ? currWords[..150] : currWords;
+
+            var tailShingles = BuildWordShingles(tail, 5);
+            var headShingles = BuildWordShingles(head, 5);
+            var shared = headShingles.Where(tailShingles.Contains).ToList();
+            if (shared.Count >= 2)
+            {
+                overlapCount++;
+                issues.Add(new PreFlightIssue(
+                    "overlap",
+                    "warn",
+                    $"{chapterTexts[i - 1].Heading} → {chapterTexts[i].Heading}",
+                    $"Possible accidental copy-paste overlap between chapters ({shared.Count} shared 5-word phrases, e.g. \"{shared[0]}\")."));
+            }
+        }
+
+        // 2. Repeated Opening-Stem Detector (consecutive 4-word openers + 2-word frames appearing 4+ times)
+        var stemCount = 0;
+        var frameMap = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        string? prevPrefix4 = null;
+        for (var i = 0; i < chapterTexts.Count; i++)
+        {
+            var firstProse = StripHeadingLine(chapterTexts[i].Body)
+                .Split('\n')
+                .Select(l => l.Trim())
+                .FirstOrDefault(l => l.Length >= 15 && !l.StartsWith('*') && !l.StartsWith('-'));
+
+            if (string.IsNullOrWhiteSpace(firstProse))
+            {
+                prevPrefix4 = null;
+                continue;
+            }
+
+            var words = ExtractProseWords(firstProse);
+            if (words.Length >= 4)
+            {
+                var p4 = string.Join(" ", words.Take(4));
+                if (prevPrefix4 is not null && string.Equals(prevPrefix4, p4, StringComparison.OrdinalIgnoreCase))
+                {
+                    stemCount++;
+                    issues.Add(new PreFlightIssue(
+                        "opening-stem",
+                        "warn",
+                        $"{chapterTexts[i - 1].Heading} & {chapterTexts[i].Heading}",
+                        $"Consecutive chapters start with the exact same opening stem: \"{p4}…\"."));
+                }
+                prevPrefix4 = p4;
+            }
+            else
+            {
+                prevPrefix4 = null;
+            }
+
+            if (words.Length >= 2)
+            {
+                var f2 = $"{words[0]} {words[1]}";
+                if (!frameMap.TryGetValue(f2, out var list))
+                {
+                    list = [];
+                    frameMap[f2] = list;
+                }
+                list.Add(i + 1);
+            }
+        }
+
+        foreach (var kv in frameMap.Where(kv => kv.Value.Count >= 4).OrderByDescending(kv => kv.Value.Count))
+        {
+            stemCount++;
+            issues.Add(new PreFlightIssue(
+                "opening-stem",
+                "info",
+                $"Chapters {string.Join(", ", kv.Value)}",
+                $"Repeated opening phrase \"{kv.Key}…\" starts {kv.Value.Count} chapters — consider varying a couple of openings."));
+        }
+
+        // 3. Orphaned Dialogue & Stray Author-Note Detector
+        var orphanStrayCount = 0;
+        for (var i = 0; i < chapterTexts.Count; i++)
+        {
+            var bodyOnly = StripHeadingLine(chapterTexts[i].Body);
+            var firstLine = bodyOnly.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? string.Empty;
+            if (OrphanDialogueStartRx().IsMatch(firstLine))
+            {
+                orphanStrayCount++;
+                var snippet = firstLine.Length > 60 ? firstLine[..60] + "…" : firstLine;
+                issues.Add(new PreFlightIssue(
+                    "orphan-dialogue",
+                    "warn",
+                    chapterTexts[i].Heading,
+                    $"Chapter opens with an orphaned reply (\"{snippet}\") — check whether the preceding line stayed in the previous chapter."));
+            }
+
+            foreach (Match noteMatch in StrayAuthorNoteRx().Matches(bodyOnly))
+            {
+                orphanStrayCount++;
+                issues.Add(new PreFlightIssue(
+                    "stray-note",
+                    "warn",
+                    chapterTexts[i].Heading,
+                    $"Stray draft note detected: \"{noteMatch.Value.Trim()}\" — remove before publishing."));
+            }
+        }
+
+        // 4. Living Cast & Spelling Consistency Sheet (chapter map + Levenshtein <= 1 spelling pairs)
+        var livingCast = BuildLivingCastSheet(chapterTexts, craft, out var castIssues);
+        issues.AddRange(castIssues);
+
+        return new DeterministicPreFlightReport(
+            TotalIssues: issues.Count,
+            OverlapCount: overlapCount,
+            OpeningStemCount: stemCount,
+            OrphanOrStrayCount: orphanStrayCount,
+            CastConsistencyCount: castIssues.Count,
+            Issues: issues,
+            LivingCast: livingCast);
+    }
+
+    private static List<LivingCastEntry> BuildLivingCastSheet(
+        List<(string Heading, string Body)> chapters,
+        AuthorCraftMemory? craft,
+        out List<PreFlightIssue> castIssues)
+    {
+        castIssues = [];
+        var intentional = new HashSet<string>(craft?.IntentionalWords ?? [], StringComparer.OrdinalIgnoreCase);
+        var noise = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+            "January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December", "English", "Kindle", "Amazon",
+            "Chapter", "Prologue", "Epilogue", "Part", "Copyright", "Dedication", "London", "Britain"
+        };
+        var locationHints = new[]
+        {
+            "harbour", "harbor", "skyplex", "station", "market", "library", "vault", "tower",
+            "village", "cove", "street", "road", "manor", "house", "hall", "bridge", "island",
+            "bay", "port", "deck", "city", "town", "quay", "inn", "abbey", "castle"
+        };
+
+        var stats = new Dictionary<string, (int Mentions, HashSet<int> Chapters, string FirstContext)>(StringComparer.Ordinal);
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            var body = StripHeadingLine(chapters[i].Body);
+            foreach (Match m in ProperNounRegex().Matches(body))
+            {
+                var name = m.Value.Trim();
+                if (name.Length < 3 || StopWords.Contains(name) || noise.Contains(name)) continue;
+
+                if (!stats.TryGetValue(name, out var s))
+                {
+                    var ctxStart = Math.Max(0, m.Index - 40);
+                    var ctxLen = Math.Min(130, body.Length - ctxStart);
+                    var snippet = body.Substring(ctxStart, ctxLen).Replace('\n', ' ').Trim();
+                    s = (0, new HashSet<int>(), snippet);
+                }
+                s.Mentions++;
+                s.Chapters.Add(i + 1);
+                stats[name] = s;
+            }
+        }
+
+        // Keep top recurring cast/locations (or any single-word name that looks like a near-duplicate of a major cast member)
+        var ordered = stats
+            .OrderByDescending(kv => kv.Value.Mentions)
+            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+            .Take(35)
+            .ToList();
+
+        var duplicateMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var a = 0; a < ordered.Count; a++)
+        {
+            var majorName = ordered[a].Key;
+            if (majorName.Length < 4) continue;
+            var majorIsFullName = majorName.Contains(' ');
+            if (!majorIsFullName && ordered[a].Value.Mentions < 2) continue;
+
+            for (var b = a + 1; b < ordered.Count; b++)
+            {
+                var minorName = ordered[b].Key;
+                if (minorName.Length < 4) continue;
+                if (majorIsFullName != minorName.Contains(' ')) continue;
+                if (intentional.Contains(minorName) && intentional.Contains(majorName)) continue;
+                if (string.Equals(majorName, minorName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (Math.Abs(majorName.Length - minorName.Length) > 1) continue;
+                if (char.ToLowerInvariant(majorName[0]) != char.ToLowerInvariant(minorName[0])) continue;
+
+                if (ComputeLevenshtein(majorName.ToLowerInvariant(), minorName.ToLowerInvariant()) == 1)
+                {
+                    duplicateMap[minorName] = majorName;
+                    castIssues.Add(new PreFlightIssue(
+                        "spelling-drift",
+                        "warn",
+                        $"Chapters {string.Join(", ", ordered[b].Value.Chapters.OrderBy(x => x))}",
+                        $"Possible character name spelling drift: \"{minorName}\" ({ordered[b].Value.Mentions}×) vs \"{majorName}\" ({ordered[a].Value.Mentions}×). Add to Intentional Words if both are separate characters."));
+                }
+            }
+        }
+
+        var entries = new List<LivingCastEntry>();
+        foreach (var kv in ordered.Take(24))
+        {
+            var lower = kv.Key.ToLowerInvariant();
+            var isLoc = locationHints.Any(h => lower.Contains(h, StringComparison.Ordinal));
+            var chList = kv.Value.Chapters.OrderBy(x => x).ToList();
+            entries.Add(new LivingCastEntry
+            {
+                Name = kv.Key,
+                Kind = isLoc ? "Location" : "Character",
+                TotalMentions = kv.Value.Mentions,
+                Chapters = chList,
+                PossibleDuplicateOf = duplicateMap.TryGetValue(kv.Key, out var dup) ? dup : string.Empty,
+                FirstContext = kv.Value.FirstContext
+            });
+
+            // Continuity gap: character appearing 3+ times in Ch 1-3 who vanishes completely in a 6+ chapter book
+            if (!isLoc && chapters.Count >= 6 && kv.Value.Mentions >= 3 && chList.Max() <= 3 && !duplicateMap.ContainsKey(kv.Key))
+            {
+                castIssues.Add(new PreFlightIssue(
+                    "continuity-gap",
+                    "info",
+                    $"Chapters {string.Join(", ", chList)}",
+                    $"Character \"{kv.Key}\" appears {kv.Value.Mentions}× in early chapters (Ch {string.Join(", ", chList)}) and does not reappear later — confirm if intentional."));
+            }
+        }
+
+        return entries;
+    }
+
+    private static string StripHeadingLine(string chapterText)
+    {
+        var idx = chapterText.IndexOf('\n');
+        if (idx <= 0) return chapterText;
+        var first = chapterText[..idx].Trim();
+        return SectionHeadingRegex().IsMatch(first) ? chapterText[(idx + 1)..].Trim() : chapterText;
+    }
+
+    private static string[] ExtractProseWords(string text) =>
+        Regex.Matches((text ?? string.Empty).ToLowerInvariant(), @"[a-z0-9']+").Select(m => m.Value).ToArray();
+
+    private static HashSet<string> BuildWordShingles(string[] words, int n)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i + n <= words.Length; i++)
+            set.Add(string.Join(" ", words, i, n));
+        return set;
+    }
+
+    private static int ComputeLevenshtein(string a, string b)
+    {
+        var dp = new int[a.Length + 1, b.Length + 1];
+        for (var i = 0; i <= a.Length; i++) dp[i, 0] = i;
+        for (var j = 0; j <= b.Length; j++) dp[0, j] = j;
+        for (var i = 1; i <= a.Length; i++)
+        {
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                dp[i, j] = Math.Min(Math.Min(dp[i - 1, j] + 1, dp[i, j - 1] + 1), dp[i - 1, j - 1] + cost);
+            }
+        }
+        return dp[a.Length, b.Length];
     }
 
     public static PricingSuggestion SuggestPricing(int wordCount, string? format)
@@ -324,8 +644,14 @@ public static partial class ManuscriptAnalyzerService
         ];
     }
 
-    [GeneratedRegex(@"^(chapter\s+\w+|prologue|epilogue|part\s+\w+|section\s+\w+|acknowledg|author'?s\s+note|dedication)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:chapter\s+(?:\d+|[ivxlcdm]+|\w+)|prologue|epilogue|part\s+(?:\d+|[ivxlcdm]+|\w+)|section\s+\w+|acknowledg\w*|author'?s\s+note|dedication|about\s+the\s+author|[IVXLCDM]{1,5}\.\s+\S|\[PAGE BREAK\])\b", RegexOptions.IgnoreCase)]
     private static partial Regex SectionHeadingRegex();
+
+    [GeneratedRegex(@"^[""“‘']?\s*(?:No|Yes|Wait|Well|Because|But|And\s+then|Sure|Fine|Right)\s*[,\.!\?]", RegexOptions.IgnoreCase)]
+    private static partial Regex OrphanDialogueStartRx();
+
+    [GeneratedRegex(@"(?:\[\s*(?:TODO|FIXME|NOTE|EDIT|CHECK|TK|COMMENT)[^\]]*\]|\b(?:TODO|FIXME|NOTE\s+TO\s+SELF)\s*:[^\n]{0,80}|\[\[[^\]]{2,80}\]\]|\bTK\b)", RegexOptions.IgnoreCase)]
+    private static partial Regex StrayAuthorNoteRx();
 
     [GeneratedRegex(@"\b[a-zA-Z]{4,}\b")]
     private static partial Regex WordRegex();

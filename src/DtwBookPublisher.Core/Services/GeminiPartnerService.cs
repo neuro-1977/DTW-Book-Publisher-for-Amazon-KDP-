@@ -4,6 +4,17 @@ using DtwBookPublisher.Core.Models;
 
 namespace DtwBookPublisher.Core.Services;
 
+public sealed record ChapterReviewResult(
+    bool Succeeded,
+    bool FromCache,
+    string ChapterKey,
+    string SectionSha256,
+    string Verdict,
+    string Provider,
+    string Message,
+    IReadOnlyList<EditorialPatchOp> PatchOps,
+    string RawResponse);
+
 public sealed record GeminiLaunchResult(
     bool Succeeded,
     bool PromptPrefilled,
@@ -48,14 +59,16 @@ public sealed partial class GeminiPartnerService
     public async Task<GeminiLaunchResult> OpenPartnerAsync(
         string? promptText = null,
         string? userDataDir = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string provider = "auto")
     {
         // Tier 1: Always prefer the user's ALREADY-LOGGED-IN Chrome via DTW Browser Bridge
         if (_extensionBridge is { IsConnected: true })
         {
             var extRes = await _extensionBridge.ExecuteJobAsync(
-                "gemini-prefill",
+                "ai-prefill",
                 promptText ?? string.Empty,
+                mode: string.IsNullOrWhiteSpace(provider) ? "auto" : provider,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (extRes.Ok)
             {
@@ -63,7 +76,9 @@ public sealed partial class GeminiPartnerService
                     true,
                     extRes.Prefilled,
                     GeminiPromptCatalog.PartnerUrl,
-                    "Prefilled prompt directly inside your already-logged-in Chrome Gemini tab.");
+                    string.IsNullOrWhiteSpace(extRes.Reply)
+                        ? "Prefilled prompt directly inside your already-logged-in Chrome AI tab."
+                        : extRes.Reply);
             }
         }
 
@@ -72,6 +87,117 @@ public sealed partial class GeminiPartnerService
             false,
             GeminiPromptCatalog.PartnerUrl,
             "Your Chrome browser is not connected yet. Click 'Connect My Chrome' in the top bar (1-time setup) so DTW uses your already-logged-in Chrome without opening a separate window.");
+    }
+
+    /// <summary>
+    /// SHA-256 gated structured PATCH_OPS chapter review across any logged-in Chrome AI tab
+    /// (Gemini, ChatGPT, or Claude). Returns instant cached suggestions if the chapter text
+    /// has not changed since the last review, saving free daily browser turns.
+    /// </summary>
+    public async Task<ChapterReviewResult> ReviewChapterWithCacheAsync(
+        BookProject project,
+        string chapterKey,
+        string chapterHeading,
+        string chapterText,
+        string provider,
+        bool forceRefresh,
+        ProjectStore store,
+        CancellationToken cancellationToken = default)
+    {
+        var key = string.IsNullOrWhiteSpace(chapterKey) ? "full" : chapterKey.Trim();
+        var sha = EditorialPatchService.ComputeSectionSha256(chapterText);
+        var cacheKey = $"{key}:{sha}";
+        project.ReviewCache ??= new Dictionary<string, CachedChapterReview>(StringComparer.OrdinalIgnoreCase);
+
+        if (!forceRefresh && project.ReviewCache.TryGetValue(cacheKey, out var cached))
+        {
+            var pendingCount = cached.PatchOps.Count(o => o.Status == "pending");
+            return new ChapterReviewResult(
+                Succeeded: true,
+                FromCache: true,
+                ChapterKey: key,
+                SectionSha256: sha,
+                Verdict: cached.Verdict,
+                Provider: cached.Provider,
+                Message: $"Loaded instant cached review from {cached.Provider} (chapter unchanged since {cached.ReviewedAtUtc:HH:mm} UTC — 0 browser turns used; {pendingCount} pending suggestion(s)).",
+                PatchOps: cached.PatchOps,
+                RawResponse: cached.RawReply);
+        }
+
+        if (_extensionBridge is not { IsConnected: true })
+        {
+            return new ChapterReviewResult(
+                Succeeded: false,
+                FromCache: false,
+                ChapterKey: key,
+                SectionSha256: sha,
+                Verdict: "UNAVAILABLE",
+                Provider: provider,
+                Message: "Click 'Connect My Chrome' in the top bar first so DTW can send this chapter to your already-logged-in Gemini, ChatGPT, or Claude tab.",
+                PatchOps: [],
+                RawResponse: string.Empty);
+        }
+
+        var chosenProvider = string.IsNullOrWhiteSpace(provider)
+            ? (project.CraftPreferences?.PreferredAiProvider ?? "auto")
+            : provider.Trim().ToLowerInvariant();
+        var prompt = GeminiPromptCatalog.RenderStructuredPatchReviewPrompt(project, chapterHeading, chapterText);
+
+        var extRes = await _extensionBridge.ExecuteJobAsync(
+            "ai-ask",
+            prompt,
+            mode: chosenProvider,
+            timeout: TimeSpan.FromSeconds(90),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (!extRes.Ok || string.IsNullOrWhiteSpace(extRes.Reply))
+        {
+            return new ChapterReviewResult(
+                Succeeded: false,
+                FromCache: false,
+                ChapterKey: key,
+                SectionSha256: sha,
+                Verdict: "ERROR",
+                Provider: chosenProvider,
+                Message: string.IsNullOrWhiteSpace(extRes.Error)
+                    ? "Could not capture editorial review from Chrome (if one AI provider hit its daily free cap, switch provider to ChatGPT or Claude)."
+                    : extRes.Error,
+                PatchOps: [],
+                RawResponse: string.Empty);
+        }
+
+        var ops = EditorialPatchService.ParsePatchOps(extRes.Reply, out var verdict);
+        var usedProvider = !string.IsNullOrWhiteSpace(extRes.Error) && extRes.Error.StartsWith("provider:", StringComparison.OrdinalIgnoreCase)
+            ? extRes.Error["provider:".Length..]
+            : chosenProvider;
+
+        var entry = new CachedChapterReview
+        {
+            ChapterKey = key,
+            SectionSha256 = sha,
+            Verdict = verdict,
+            Provider = usedProvider,
+            ReviewedAtUtc = DateTimeOffset.UtcNow,
+            RawReply = extRes.Reply,
+            PatchOps = ops
+        };
+        project.ReviewCache[cacheKey] = entry;
+        store.SaveProject(project);
+
+        var summaryMsg = ops.Count > 0
+            ? $"Received {ops.Count} surgical suggestion card(s) via {usedProvider} (Verdict: {verdict}). Review each card below — nothing is changed without your click."
+            : $"Verdict: {verdict} via {usedProvider} — no issues flagged in this chapter!";
+
+        return new ChapterReviewResult(
+            Succeeded: true,
+            FromCache: false,
+            ChapterKey: key,
+            SectionSha256: sha,
+            Verdict: verdict,
+            Provider: usedProvider,
+            Message: summaryMsg,
+            PatchOps: ops,
+            RawResponse: extRes.Reply);
     }
 
     /// <summary>

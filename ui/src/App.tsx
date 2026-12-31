@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import RichWritingDesk, {
+  AuthorCraftMemory,
+  ChapterReviewState,
+  ChapterRevisionSnapshot,
+  DeterministicPreFlightReport,
+  EditorialPatchOp,
+  LivingCastEntry,
+} from './components/RichWritingDesk';
 
 interface AiDisclosureSettings {
   text: string;
@@ -64,10 +72,20 @@ interface BookProject {
   pricing: BookPricing;
   automation: AutomationGuardOptions;
   storyBible: StoryBibleEntry[];
+  livingCast?: LivingCastEntry[];
+  craftPreferences?: AuthorCraftMemory;
+  revisionSnapshots?: ChapterRevisionSnapshot[];
   finalEditorialPassCompleted: boolean;
   stage: number | string;
   updatedAtUtc: string;
 }
+
+const DEFAULT_CRAFT_PREFS: AuthorCraftMemory = {
+  spellingVariant: 'UK',
+  intentionalWords: [],
+  styleNotes: '',
+  preferredAiProvider: 'auto',
+};
 
 interface BlurbOption {
   style: string;
@@ -90,6 +108,90 @@ interface ManuscriptAnalysisResult {
   suggestedKeywords: string[];
   candidateNames: string[];
   suggestedContinuityEntries: StoryBibleEntry[];
+  preFlight?: DeterministicPreFlightReport | null;
+}
+
+function normalizeHeadingMatch(text: string): string {
+  return (text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function computeHtmlSectionRanges(
+  nodes: Element[],
+  sections: DetectedSection[]
+): Array<{ start: number; end: number } | null> {
+  const starts: Array<number | null> = [];
+  let cursor = 0;
+  for (const sec of sections) {
+    const target = normalizeHeadingMatch(sec.heading);
+    let found: number | null = null;
+    if (target) {
+      for (let i = cursor; i < nodes.length; i++) {
+        const txt = normalizeHeadingMatch(nodes[i].textContent || '');
+        if (txt === target || (txt.startsWith(target) && txt.length <= target.length + 24)) {
+          found = i;
+          cursor = i + 1;
+          break;
+        }
+      }
+    }
+    starts.push(found);
+  }
+
+  return starts.map((start, idx) => {
+    if (start === null) return null;
+    let end = nodes.length;
+    for (let j = idx + 1; j < starts.length; j++) {
+      if (starts[j] !== null) {
+        end = starts[j]!;
+        break;
+      }
+    }
+    return { start, end };
+  });
+}
+
+function splitRichHtmlSection(
+  fullHtml: string,
+  sections: DetectedSection[],
+  activeIdx: number
+): string | null {
+  if (!fullHtml.trim() || activeIdx < 0 || activeIdx >= sections.length) return null;
+  try {
+    const doc = new DOMParser().parseFromString(fullHtml, 'text/html');
+    const nodes = Array.from(doc.body.children);
+    if (nodes.length === 0) return null;
+    const ranges = computeHtmlSectionRanges(nodes, sections);
+    const range = ranges[activeIdx];
+    if (!range) return null;
+    return nodes
+      .slice(range.start, range.end)
+      .map((n) => n.outerHTML)
+      .join('\n');
+  } catch {
+    return null;
+  }
+}
+
+function mergeRichHtmlSection(
+  fullHtml: string,
+  sections: DetectedSection[],
+  activeIdx: number,
+  nextSliceHtml: string
+): string | null {
+  if (!fullHtml.trim() || activeIdx < 0 || activeIdx >= sections.length) return null;
+  try {
+    const doc = new DOMParser().parseFromString(fullHtml, 'text/html');
+    const nodes = Array.from(doc.body.children);
+    if (nodes.length === 0) return null;
+    const ranges = computeHtmlSectionRanges(nodes, sections);
+    const range = ranges[activeIdx];
+    if (!range) return null;
+    const beforeHtml = nodes.slice(0, range.start).map((n) => n.outerHTML).join('\n');
+    const afterHtml = nodes.slice(range.end).map((n) => n.outerHTML).join('\n');
+    return [beforeHtml, nextSliceHtml.trim(), afterHtml].filter(Boolean).join('\n');
+  } catch {
+    return null;
+  }
 }
 
 interface GeminiAutofillProposal {
@@ -341,6 +443,14 @@ export default function App() {
   const [excerptText, setExcerptText] = useState<string>('');
   const [renderedPrompt, setRenderedPrompt] = useState<string>('');
   const [manuscriptText, setManuscriptText] = useState<string>('');
+  const [manuscriptHtml, setManuscriptHtml] = useState<string>('');
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved'>('saved');
+  const [chapterReview, setChapterReview] = useState<ChapterReviewState | null>(null);
+  const lastSavedRef = useRef<{ projectId: string; text: string; html: string }>({
+    projectId: '',
+    text: '',
+    html: '',
+  });
   const [manuscriptSelection, setManuscriptSelection] = useState<{
     start: number;
     end: number;
@@ -606,11 +716,17 @@ export default function App() {
     setSelectedId(project.projectId);
     const cloned = structuredClone(project);
     cloned.storyBible = cloned.storyBible ?? [];
+    cloned.craftPreferences = cloned.craftPreferences ?? { ...DEFAULT_CRAFT_PREFS };
+    cloned.revisionSnapshots = cloned.revisionSnapshots ?? [];
     setDraft(cloned);
     setKeywordsText((project.metadata.keywords ?? []).join(', '));
     setCategoriesText((project.metadata.categories ?? []).join('\n'));
     setNotice(null);
     setManuscriptText('');
+    setManuscriptHtml('');
+    setAutoSaveState('saved');
+    setChapterReview(null);
+    lastSavedRef.current = { projectId: cloned.projectId, text: '', html: '' };
     setManuscriptSelection({ start: 0, end: 0, text: '' });
     setAnalysis(null);
     setActiveSectionIdx(null);
@@ -619,7 +735,7 @@ export default function App() {
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
     if (project.assets.manuscriptPath?.trim()) {
-      void loadManuscriptContent(project.assets.manuscriptPath.trim(), true);
+      void loadManuscriptContent(project.assets.manuscriptPath.trim(), true, cloned.projectId);
     }
   }
 
@@ -638,11 +754,11 @@ export default function App() {
     }
   }
 
-  async function loadManuscriptContent(filePath: string, silent = false) {
+  async function loadManuscriptContent(filePath: string, silent = false, projectIdOverride?: string) {
     if (!filePath.trim()) {
       if (!silent) {
         setNotice({
-          text: 'Attach a .docx, .txt, or .md file first, or start typing below to create a new .docx.',
+          text: 'Attach a .docx, .rtf, .pdf, .odt, .html, .txt, or .md file first, or start writing directly below.',
         });
       }
       return;
@@ -656,13 +772,23 @@ export default function App() {
         }
         return;
       }
-      setManuscriptText(data.content || '');
+      const loadedText = data.content || '';
+      const loadedHtml = data.contentHtml || '';
+      setManuscriptText(loadedText);
+      setManuscriptHtml(loadedHtml);
+      lastSavedRef.current = {
+        projectId: projectIdOverride || draft?.projectId || selectedId || '',
+        text: loadedText,
+        html: loadedHtml,
+      };
+      setAutoSaveState('saved');
+      setChapterReview(null);
       setManuscriptSelection({ start: 0, end: 0, text: '' });
-      if (data.content) {
-        void analyzeManuscript(data.content, draft, true);
+      if (loadedText) {
+        void analyzeManuscript(loadedText, draft, true);
       }
       if (!silent) {
-        setNotice({ text: `Loaded manuscript (${data.wordCount ?? 0} words) into the editor.` });
+        setNotice({ text: `Loaded manuscript (${data.wordCount ?? 0} words) with formatting preserved.` });
       }
     } catch {
       if (!silent) setNotice({ text: 'Could not read manuscript from local host.', isError: true });
@@ -685,7 +811,7 @@ export default function App() {
         const result: ManuscriptAnalysisResult = await res.json();
         setAnalysis(result);
         setActiveSectionIdx((prev) =>
-          prev !== null && prev < result.sections.length ? prev : result.sections.length > 0 ? 0 : null
+          prev !== null && prev < result.sections.length ? prev : null
         );
 
         // Auto-fill detected Cast & Continuity entries without duplicating existing ones
@@ -722,6 +848,95 @@ export default function App() {
   const displayedEditorText = activeSection
     ? manuscriptText.slice(activeSection.characterOffset, activeSection.endOffset).trimEnd()
     : manuscriptText;
+
+  const displayedRichHtml = useMemo(() => {
+    if (!activeSection || !analysis || activeSectionIdx === null) {
+      return manuscriptHtml;
+    }
+    return splitRichHtmlSection(manuscriptHtml, analysis.sections, activeSectionIdx) ?? '';
+  }, [activeSection, analysis, activeSectionIdx, manuscriptHtml]);
+
+  const activeChapterKey = activeSection && activeSectionIdx !== null
+    ? `ch-${activeSectionIdx + 1}`
+    : 'full';
+
+  const activeChapterHeading = activeSection ? activeSection.heading : 'Full Manuscript';
+
+  function handleRichContentChange(nextPlain: string, nextHtml: string) {
+    if (!activeSection || !analysis || activeSectionIdx === null) {
+      setManuscriptText(nextPlain);
+      setManuscriptHtml(nextHtml);
+      return;
+    }
+
+    handleEditorTextChange(nextPlain);
+    const mergedHtml = mergeRichHtmlSection(manuscriptHtml, analysis.sections, activeSectionIdx, nextHtml);
+    if (mergedHtml !== null) {
+      setManuscriptHtml(mergedHtml);
+    } else {
+      setManuscriptHtml('');
+    }
+  }
+
+  // Debounced crash-safe auto-save (2.5s after editing stops)
+  useEffect(() => {
+    if (!draft) return;
+    if (!manuscriptText.trim() && !manuscriptHtml.trim()) return;
+    const snap = lastSavedRef.current;
+    if (
+      snap.projectId === draft.projectId &&
+      snap.text === manuscriptText &&
+      snap.html === manuscriptHtml
+    ) {
+      return;
+    }
+
+    setAutoSaveState('saving');
+    const targetProjectId = draft.projectId;
+    const targetPath = draft.assets.manuscriptPath;
+    const textToSave = manuscriptText;
+    const htmlToSave = manuscriptHtml;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/manuscript/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId: targetProjectId,
+            filePath: targetPath,
+            content: textToSave,
+            contentHtml: htmlToSave,
+            createSnapshot: false,
+          }),
+        });
+        if (!res.ok) {
+          setAutoSaveState('idle');
+          return;
+        }
+        const data = await res.json();
+        lastSavedRef.current = { projectId: targetProjectId, text: textToSave, html: htmlToSave };
+        setAutoSaveState('saved');
+        if (data.filePath && data.filePath !== targetPath) {
+          setDraft((curr) => {
+            if (!curr || curr.projectId !== targetProjectId) return curr;
+            const nextDraft = { ...curr, assets: { ...curr.assets, manuscriptPath: data.filePath } };
+            void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(nextDraft),
+            }).catch(() => {});
+            return nextDraft;
+          });
+          void checkLocalFile(data.filePath, setManuscriptInfo);
+        }
+      } catch {
+        setAutoSaveState('idle');
+      }
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
+  }, [draft?.projectId, manuscriptText, manuscriptHtml]);
 
   function handleEditorTextChange(nextSlice: string) {
     if (!activeSection || !analysis || activeSectionIdx === null) {
@@ -816,6 +1031,25 @@ export default function App() {
                       ? `\n\nAbout the Author\n\n${authorName} writes stories filled with heart, atmosphere, and memorable characters.\n\n`
                       : `\n\nAuthor's Note\n\n`;
 
+    const htmlSnippet =
+      kind === 'chapter'
+        ? `<h1>Chapter ${nextChapterNum}</h1><p><br/></p>`
+        : kind === 'scene'
+          ? `<hr class="scene-break"/><p><br/></p>`
+          : kind === 'prologue'
+            ? `<h1>Prologue</h1><p><br/></p>`
+            : kind === 'epilogue'
+              ? `<h1>Epilogue</h1><p><br/></p>`
+              : kind === 'titlepage'
+                ? `<h1 style="text-align:center">${bookTitle}</h1>${bookSub ? `<h2 style="text-align:center">${bookSub}</h2>` : ''}<p style="text-align:center">by ${authorName}</p><div class="page-break" data-page-break="true"></div>`
+                : kind === 'copyright'
+                  ? `<p>Copyright © ${year} ${authorName}</p><p>All rights reserved. No part of this publication may be reproduced, distributed, or transmitted in any form without the prior written permission of the publisher.</p><p>This is a work of fiction. Names, characters, places, and incidents are either the product of the author's imagination or used fictitiously.</p><div class="page-break" data-page-break="true"></div>`
+                  : kind === 'dedication'
+                    ? `<h2 style="text-align:center">Dedication</h2><p style="text-align:center"><em>For those who read late into the night.</em></p><div class="page-break" data-page-break="true"></div>`
+                    : kind === 'about'
+                      ? `<div class="page-break" data-page-break="true"></div><h1>About the Author</h1><p>${authorName} writes stories filled with heart, atmosphere, and memorable characters.</p>`
+                      : `<h2>Author's Note</h2><p><br/></p>`;
+
     const isFrontMatter = kind === 'prologue' || kind === 'titlepage' || kind === 'copyright' || kind === 'dedication';
     const isBackMatter = kind === 'epilogue' || kind === 'note' || kind === 'about';
     const pos = isFrontMatter
@@ -828,8 +1062,11 @@ export default function App() {
 
     const updated = manuscriptText.slice(0, pos) + snippet + manuscriptText.slice(pos);
     setManuscriptText(updated);
+    if (manuscriptHtml.trim()) {
+      setManuscriptHtml(isFrontMatter ? `${htmlSnippet}\n${manuscriptHtml}` : `${manuscriptHtml}\n${htmlSnippet}`);
+    }
     void analyzeManuscript(updated, draft, true);
-    setNotice({ text: `Inserted ${kind} template into your draft. Click Save Manuscript (.docx) or Export KDP EPUB to save.` });
+    setNotice({ text: `Inserted ${kind} template into your draft (auto-saving locally).` });
   }
 
   async function handleRunPreflight() {
@@ -859,7 +1096,12 @@ export default function App() {
       const res = await fetch('/api/manuscript/export-epub', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: draft, content: manuscriptText, theme: epubTheme }),
+        body: JSON.stringify({
+          project: draft,
+          content: manuscriptText,
+          contentHtml: manuscriptHtml,
+          theme: epubTheme,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -869,6 +1111,230 @@ export default function App() {
       setNotice({ text: data.message });
     } catch {
       setNotice({ text: 'EPUB export request failed.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportRichFormat(
+    endpoint: '/api/manuscript/export-rtf' | '/api/manuscript/export-pdf' | '/api/manuscript/export-html' | '/api/manuscript/export-md',
+    label: string
+  ) {
+    if (!draft) return;
+    if (!manuscriptText.trim()) {
+      setNotice({ text: `Load or write your manuscript first before exporting ${label}.`, isError: true });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: draft,
+          content: manuscriptText,
+          contentHtml: manuscriptHtml,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || `Could not export ${label}.`, isError: true });
+        return;
+      }
+      setNotice({ text: data.message || `Exported ${label} to ${data.outputPath}` });
+    } catch {
+      setNotice({ text: `${label} export request failed.`, isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleUpdateCraftPreferences(next: AuthorCraftMemory) {
+    if (!draft) return;
+    const updatedDraft: BookProject = { ...draft, craftPreferences: next };
+    setDraft(updatedDraft);
+    void fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updatedDraft),
+    }).catch(() => {});
+  }
+
+  async function handleReviewChapter(provider: string, forceRefresh: boolean) {
+    if (!draft) return;
+    const body = displayedEditorText.trim();
+    if (!body) {
+      setNotice({ text: 'Write or load manuscript text before running a chapter check.', isError: true });
+      return;
+    }
+    setBusy(true);
+    setNotice({
+      text: forceRefresh
+        ? `Requesting fresh editorial suggestion cards for ${activeChapterHeading}...`
+        : `Checking ${activeChapterHeading} (uses instant SHA-256 cache if unchanged)...`,
+    });
+    try {
+      const res = await fetch('/api/editorial/review-chapter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: draft,
+          chapterKey: activeChapterKey,
+          chapterHeading: activeChapterHeading,
+          chapterText: body,
+          provider,
+          forceRefresh,
+        }),
+      });
+      const data = await res.json();
+      setChapterReview({
+        fromCache: Boolean(data.fromCache),
+        chapterKey: data.chapterKey || activeChapterKey,
+        sectionSha256: data.sectionSha256 || '',
+        verdict: data.verdict || 'SUGGESTIONS',
+        provider: data.provider || provider,
+        message: data.message || 'Editorial review finished.',
+        patchOps: Array.isArray(data.patchOps) ? data.patchOps : [],
+      });
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: data.fromCache ? 'ShaCacheHit' : 'EditorialCards',
+          message: data.message || `Reviewed ${activeChapterHeading}`,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({ text: data.message || 'Editorial review complete.', isError: data.succeeded === false });
+    } catch {
+      setNotice({ text: 'Could not reach chapter editorial review service.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyPatchOp(op: EditorialPatchOp) {
+    if (!draft || !chapterReview) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/api/editorial/apply-patch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: draft.projectId,
+          chapterKey: chapterReview.chapterKey,
+          chapterHeading: activeChapterHeading,
+          sectionSha256: chapterReview.sectionSha256,
+          patchOpId: op.id,
+          chapterText: displayedEditorText,
+          chapterHtml: displayedRichHtml,
+          op,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({ text: data.error || 'Could not apply suggestion cleanly — wording left untouched.', isError: true });
+        return;
+      }
+      handleRichContentChange(data.updatedText || displayedEditorText, data.updatedHtml || '');
+      if (data.snapshot) {
+        setDraft((curr) =>
+          curr
+            ? { ...curr, revisionSnapshots: [data.snapshot, ...(curr.revisionSnapshots ?? [])].slice(0, 60) }
+            : curr
+        );
+      }
+      setChapterReview((curr) =>
+        curr
+          ? {
+              ...curr,
+              patchOps: curr.patchOps.map((o) => (o.id === op.id ? { ...o, status: 'applied' } : o)),
+            }
+          : curr
+      );
+      setNotice({ text: data.message || 'Applied suggestion cleanly (previous version archived in History).' });
+    } catch {
+      setNotice({ text: 'Could not reach patch apply endpoint.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDismissPatchOp(op: EditorialPatchOp) {
+    if (!draft || !chapterReview) return;
+    setChapterReview((curr) =>
+      curr
+        ? {
+            ...curr,
+            patchOps: curr.patchOps.map((o) => (o.id === op.id ? { ...o, status: 'dismissed' } : o)),
+          }
+        : curr
+    );
+    await fetch('/api/editorial/dismiss-patch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: draft.projectId,
+        chapterKey: chapterReview.chapterKey,
+        sectionSha256: chapterReview.sectionSha256,
+        patchOpId: op.id,
+      }),
+    }).catch(() => {});
+    setNotice({ text: 'Kept your original wording.' });
+  }
+
+  async function handleCreateSnapshot(note: string, silent = false) {
+    if (!draft) return;
+    try {
+      const res = await fetch('/api/revisions/snapshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: draft.projectId,
+          chapterHeading: activeChapterHeading,
+          note,
+          content: displayedEditorText,
+          contentHtml: displayedRichHtml,
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.snapshots)) {
+        setDraft((curr) => (curr ? { ...curr, revisionSnapshots: data.snapshots } : curr));
+      }
+      if (!silent) {
+        setNotice({ text: `Saved local snapshot "${note}" to Revision History.` });
+      }
+    } catch {
+      if (!silent) setNotice({ text: 'Could not save snapshot.', isError: true });
+    }
+  }
+
+  async function handleRestoreSnapshot(snapshotId: string) {
+    if (!draft) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/api/revisions/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: draft.projectId, snapshotId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.snapshot) {
+        setNotice({ text: data.error || 'Could not restore snapshot.', isError: true });
+        return;
+      }
+      const snap: ChapterRevisionSnapshot = data.snapshot;
+      if (!activeSection || snap.chapterHeading === 'Full Manuscript') {
+        setActiveSectionIdx(null);
+        setManuscriptText(snap.content || '');
+        setManuscriptHtml(snap.contentHtml || '');
+      } else {
+        handleRichContentChange(snap.content || '', snap.contentHtml || '');
+      }
+      setNotice({ text: `Restored "${snap.chapterHeading}" snapshot (${snap.note}).` });
+    } catch {
+      setNotice({ text: 'Could not reach revision restore service.', isError: true });
     } finally {
       setBusy(false);
     }
@@ -1207,6 +1673,7 @@ export default function App() {
     setBusy(true);
     setNotice(null);
     try {
+      const prevSnap = lastSavedRef.current;
       const res = await fetch('/api/manuscript/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1214,6 +1681,11 @@ export default function App() {
           projectId: draft.projectId,
           filePath: draft.assets.manuscriptPath,
           content: manuscriptText,
+          contentHtml: manuscriptHtml,
+          createSnapshot: Boolean(prevSnap.text && prevSnap.text !== manuscriptText),
+          chapterHeading: activeChapterHeading,
+          previousContent: prevSnap.text,
+          previousContentHtml: prevSnap.html,
         }),
       });
       const data = await res.json();
@@ -1221,6 +1693,8 @@ export default function App() {
         setNotice({ text: data.error || 'Could not save manuscript.', isError: true });
         return;
       }
+      lastSavedRef.current = { projectId: draft.projectId, text: manuscriptText, html: manuscriptHtml };
+      setAutoSaveState('saved');
       const updatedDraft: BookProject = {
         ...draft,
         assets: { ...draft.assets, manuscriptPath: data.filePath },
@@ -1232,6 +1706,15 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedDraft),
       }).catch(() => {});
+      // Refresh project revision snapshots quietly if a snapshot was archived
+      fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((fresh) => {
+          if (fresh?.revisionSnapshots) {
+            setDraft((curr) => (curr && curr.projectId === fresh.projectId ? { ...curr, revisionSnapshots: fresh.revisionSnapshots } : curr));
+          }
+        })
+        .catch(() => {});
       setNotice({ text: `Saved manuscript (${data.wordCount ?? 0} words) to ${data.filePath}` });
     } catch {
       setNotice({ text: 'Local host unavailable while saving manuscript.', isError: true });
@@ -1240,12 +1723,18 @@ export default function App() {
     }
   }
 
-  function handleManuscriptSelect(e: React.SyntheticEvent<HTMLTextAreaElement>) {
-    const el = e.currentTarget;
-    const start = el.selectionStart ?? 0;
-    const end = el.selectionEnd ?? 0;
-    const selected = end > start ? el.value.slice(start, end) : '';
-    setManuscriptSelection({ start, end, text: selected });
+  function handleRichSelectionChange(selectedText: string) {
+    const trimmed = selectedText || '';
+    if (!trimmed) {
+      setManuscriptSelection({ start: 0, end: 0, text: '' });
+      return;
+    }
+    const idx = displayedEditorText.indexOf(trimmed);
+    setManuscriptSelection({
+      start: idx >= 0 ? idx : 0,
+      end: idx >= 0 ? idx + trimmed.length : trimmed.length,
+      text: trimmed,
+    });
   }
 
   async function handleInlineAssist(mode: 'rewrite' | 'continuity' | 'flow') {
@@ -1694,7 +2183,7 @@ export default function App() {
             title={
               updateInfo?.updateAvailable
                 ? `New version v${updateInfo.latestVersion} available — click to download`
-                : `Version ${updateInfo?.currentVersion || '1.0.0'} — click to check for updates`
+                : `Version ${updateInfo?.currentVersion || '1.1.0'} — click to check for updates`
             }
             onClick={() =>
               updateInfo?.updateAvailable ? setShowUpdateModal(true) : void handleCheckUpdates(true)
@@ -2946,7 +3435,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* In-App Manuscript Editor + Inline Rewrite Bar */}
+                    {/* Distraction-Free Author's Writing Desk (Simple UI, Smart UX) */}
                     <div className="editorial-card">
                       <div
                         style={{
@@ -2960,12 +3449,11 @@ export default function App() {
                       >
                         <div>
                           <h2 className="editorial-card-title">
-                            In-App Manuscript Editor (.pdf / .docx / .epub / .odt / .rtf / .txt / .html)
+                            Author&apos;s Writing Desk (.docx / .rtf / .pdf / .epub / .odt / .html / .md / .txt)
                           </h2>
                           <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
-                            Import from PDF, Word, EPUB, ODT, RTF, HTML, or text — edit directly and
-                            save as a KDP-ready Word <code>.docx</code> (
-                            {manuscriptWordCount.toLocaleString()} words).
+                            Distraction-free writing canvas with floating selection formatting,{' '}
+                            <code>/</code> block commands, Smart Paste, Focus Mode, and automatic local snapshots.
                           </p>
                         </div>
                         <div className="hero-actions">
@@ -2975,7 +3463,7 @@ export default function App() {
                             disabled={busy || !manuscriptText.trim()}
                             onClick={() => void analyzeManuscript()}
                           >
-                            Auto-Suggest Blurb &amp; Keywords
+                            Scan Chapters &amp; Audit
                           </button>
                           <button
                             type="button"
@@ -2983,98 +3471,45 @@ export default function App() {
                             disabled={busy || !draft.assets.manuscriptPath.trim()}
                             onClick={() => void loadManuscriptContent(draft.assets.manuscriptPath)}
                           >
-                            Load Attached File
+                            Reload Attached File
                           </button>
                           <button
                             type="button"
-                            className="btn-primary"
+                            className="btn-secondary"
                             disabled={busy}
-                            onClick={() => void handleSaveManuscript()}
+                            onClick={() => void handleFinalEditorialPass()}
                           >
-                            Save Manuscript (.docx)
+                            Final Editorial Pass
                           </button>
                         </div>
                       </div>
 
-                      {/* Insert Section / Chapter Bar */}
-                      <div className="inline-assist-bar" style={{ marginTop: 6 }}>
+                      {/* Quick Book Front/Back Matter Templates */}
+                      <div className="inline-assist-bar" style={{ marginTop: 4, padding: '6px 10px' }}>
                         <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
-                          Insert Into Draft:
+                          Book Templates:
                         </span>
                         <div className="hero-actions">
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('titlepage')}
-                          >
+                          <button type="button" className="rich-tb-btn" onClick={() => insertSectionIntoManuscript('titlepage')}>
                             + Title Page
                           </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('copyright')}
-                          >
+                          <button type="button" className="rich-tb-btn" onClick={() => insertSectionIntoManuscript('copyright')}>
                             + Copyright
                           </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('dedication')}
-                          >
+                          <button type="button" className="rich-tb-btn" onClick={() => insertSectionIntoManuscript('dedication')}>
                             + Dedication
                           </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('chapter')}
-                          >
+                          <button type="button" className="rich-tb-btn" onClick={() => insertSectionIntoManuscript('chapter')}>
                             + Chapter
                           </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('scene')}
-                          >
-                            + Scene Break
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => insertSectionIntoManuscript('about')}
-                          >
+                          <button type="button" className="rich-tb-btn" onClick={() => insertSectionIntoManuscript('about')}>
                             + About Author
-                          </button>
-                          <select
-                            aria-label="EPUB Typography Theme"
-                            value={epubTheme}
-                            onChange={(e) => setEpubTheme(e.target.value as 'classic' | 'modern' | 'cozy')}
-                            style={{ width: 'auto', padding: '6px 10px' }}
-                          >
-                            <option value="classic">Theme: Classic Novel</option>
-                            <option value="modern">Theme: Modern Clean</option>
-                            <option value="cozy">Theme: Cozy Serif</option>
-                          </select>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            disabled={busy || !manuscriptText.trim()}
-                            onClick={() => void handleExportEpub()}
-                          >
-                            Export KDP EPUB
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={busy}
-                            onClick={() => void handleFinalEditorialPass()}
-                          >
-                            Final Editorial Pass (Gemini)
                           </button>
                         </div>
                       </div>
 
                       {analysis && analysis.sections.length > 0 && (
-                        <div style={{ margin: '10px 0' }}>
+                        <div style={{ margin: '8px 0' }}>
                           <div
                             style={{
                               display: 'flex',
@@ -3096,7 +3531,7 @@ export default function App() {
                                 disabled={busy}
                                 onClick={() => void handleSendActiveChapterToGemini()}
                               >
-                                Send &ldquo;{activeSection.heading.slice(0, 28)}&rdquo; to Gemini
+                                Send &ldquo;{activeSection.heading.slice(0, 28)}&rdquo; to AI Partner
                               </button>
                             )}
                           </div>
@@ -3110,6 +3545,7 @@ export default function App() {
                               }}
                               onClick={() => {
                                 setActiveSectionIdx(null);
+                                setChapterReview(null);
                                 setManuscriptSelection({ start: 0, end: 0, text: '' });
                               }}
                             >
@@ -3126,6 +3562,7 @@ export default function App() {
                                 }}
                                 onClick={() => {
                                   setActiveSectionIdx(idx);
+                                  setChapterReview(null);
                                   setManuscriptSelection({ start: 0, end: 0, text: '' });
                                 }}
                               >
@@ -3136,58 +3573,81 @@ export default function App() {
                         </div>
                       )}
 
-                      <div
-                        className={`inline-assist-bar ${manuscriptSelection.text.trim() ? 'active' : ''}`}
-                      >
-                        <span style={{ fontSize: 13, fontWeight: 600 }}>
-                          {manuscriptSelection.text.trim()
-                            ? `Selected ${manuscriptSelection.text.trim().split(/\s+/).length} word(s) — Ask Gemini:`
-                            : 'Highlight any sentence or paragraph below for inline Gemini rewrite & continuity help.'}
-                        </span>
-                        <div className="hero-actions">
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={busy || !manuscriptSelection.text.trim()}
-                            onClick={() => void handleInlineAssist('rewrite')}
-                          >
-                            Help Me Rewrite This Part
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            disabled={busy || !manuscriptSelection.text.trim()}
-                            onClick={() => void handleInlineAssist('continuity')}
-                          >
-                            Check Continuity
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            disabled={busy || !manuscriptSelection.text.trim()}
-                            onClick={() => void handleInlineAssist('flow')}
-                          >
-                            Tighten Flow
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            disabled={busy || !manuscriptSelection.text.trim()}
-                            onClick={() => void handlePasteRewriteIntoSelection()}
-                          >
-                            Paste Rewrite Here
-                          </button>
+                      {manuscriptSelection.text.trim() && (
+                        <div className="inline-assist-bar active">
+                          <span style={{ fontSize: 13, fontWeight: 600 }}>
+                            Selected {manuscriptSelection.text.trim().split(/\s+/).length} word(s) — Editorial Assist:
+                          </span>
+                          <div className="hero-actions">
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={busy}
+                              onClick={() => void handleInlineAssist('rewrite')}
+                            >
+                              Help Me Rewrite This Part
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={busy}
+                              onClick={() => void handleInlineAssist('continuity')}
+                            >
+                              Check Continuity
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={busy}
+                              onClick={() => void handleInlineAssist('flow')}
+                            >
+                              Tighten Flow
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={busy}
+                              onClick={() => void handlePasteRewriteIntoSelection()}
+                            >
+                              Paste Rewrite Here
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
 
-                      <textarea
-                        className="manuscript-textarea"
-                        value={displayedEditorText}
-                        onChange={(e) => handleEditorTextChange(e.target.value)}
-                        onSelect={handleManuscriptSelect}
-                        onKeyUp={handleManuscriptSelect}
-                        onMouseUp={handleManuscriptSelect}
-                        placeholder="Write or load your .pdf / .docx / .epub / .txt manuscript here. Detected chapters appear above — click any chapter to edit it directly without copy-pasting..."
+                      <RichWritingDesk
+                        projectId={draft.projectId}
+                        chapterHeading={activeChapterHeading}
+                        chapterKey={activeChapterKey}
+                        trimSize={draft.paperback?.trimSize ?? '6 x 9 in'}
+                        plainText={displayedEditorText}
+                        richHtml={displayedRichHtml}
+                        wordCount={manuscriptWordCount}
+                        autoSaveState={autoSaveState}
+                        busy={busy}
+                        isLightTheme={theme === 'paper'}
+                        onToggleLightTheme={() => setTheme((curr) => (curr === 'paper' ? 'dark' : 'paper'))}
+                        craftPreferences={draft.craftPreferences ?? DEFAULT_CRAFT_PREFS}
+                        preFlight={analysis?.preFlight ?? null}
+                        snapshots={draft.revisionSnapshots ?? []}
+                        chapterReview={chapterReview}
+                        onContentChange={handleRichContentChange}
+                        onSelectionChange={handleRichSelectionChange}
+                        onInlineAssist={(mode) => void handleInlineAssist(mode)}
+                        onUpdateCraftPreferences={handleUpdateCraftPreferences}
+                        onReviewChapter={handleReviewChapter}
+                        onApplyPatchOp={handleApplyPatchOp}
+                        onDismissPatchOp={handleDismissPatchOp}
+                        onCreateSnapshot={handleCreateSnapshot}
+                        onRestoreSnapshot={handleRestoreSnapshot}
+                        onExportRtf={() => handleExportRichFormat('/api/manuscript/export-rtf', 'Rich Text (.rtf)')}
+                        onExportPdf={() => handleExportRichFormat('/api/manuscript/export-pdf', 'Print-Ready PDF')}
+                        onExportEpub={handleExportEpub}
+                        onExportHtml={() => handleExportRichFormat('/api/manuscript/export-html', 'Standalone HTML')}
+                        onExportMarkdown={() => handleExportRichFormat('/api/manuscript/export-md', 'Markdown (.md)')}
+                        epubTheme={epubTheme}
+                        onChangeEpubTheme={setEpubTheme}
+                        onSaveManuscript={handleSaveManuscript}
                       />
                     </div>
 

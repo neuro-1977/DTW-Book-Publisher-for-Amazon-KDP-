@@ -25,9 +25,10 @@ public static class EpubExporterService
         BookProject project,
         string manuscriptContent,
         string outputPath,
-        string typographyTheme = "classic")
+        string typographyTheme = "classic",
+        string? contentHtml = null)
     {
-        if (string.IsNullOrWhiteSpace(manuscriptContent))
+        if (string.IsNullOrWhiteSpace(manuscriptContent) && string.IsNullOrWhiteSpace(contentHtml))
         {
             return new EpubExportResult(false, string.Empty, 0, 0, typographyTheme, string.Empty,
                 "Manuscript text is empty — load or write your book first.");
@@ -44,7 +45,9 @@ public static class EpubExporterService
             var language = string.Equals(project.Metadata.Language, "English", StringComparison.OrdinalIgnoreCase) ? "en" : "en";
             var bookUuid = $"urn:uuid:{project.ProjectId}";
 
-            var chapters = SplitIntoChapters(manuscriptContent, title);
+            var chapters = !string.IsNullOrWhiteSpace(contentHtml)
+                ? SplitRichHtmlIntoChapters(contentHtml!, title)
+                : SplitIntoChapters(manuscriptContent, title).Select(c => (Heading: c.Heading, BodyXhtml: BuildPlainBodyXhtml(c.Body))).ToList();
             var css = BuildThemeCss(typographyTheme);
 
             if (File.Exists(outputPath)) File.Delete(outputPath);
@@ -79,7 +82,7 @@ public static class EpubExporterService
                     var ch = chapters[i];
                     var fileName = $"chapter-{i + 1:D3}.xhtml";
                     var id = $"ch{i + 1:D3}";
-                    WriteUtf8Entry(archive, $"OEBPS/{fileName}", BuildChapterXhtml(ch.Heading, ch.Body));
+                    WriteUtf8Entry(archive, $"OEBPS/{fileName}", WrapChapterXhtmlDocument(ch.Heading, ch.BodyXhtml));
                     manifestItems.AppendLine($"""    <item id="{id}" href="{fileName}" media-type="application/xhtml+xml"/>""");
                     spineItems.AppendLine($"""    <itemref idref="{id}"/>""");
                     navItems.AppendLine($"""      <li><a href="{fileName}">{WebUtility.HtmlEncode(ch.Heading)}</a></li>""");
@@ -173,7 +176,48 @@ public static class EpubExporterService
         return result;
     }
 
-    private static string BuildChapterXhtml(string heading, string body)
+    private static List<(string Heading, string BodyXhtml)> SplitRichHtmlIntoChapters(string contentHtml, string fallbackTitle)
+    {
+        var blocks = RichFormatConverter.ParseHtmlToBlocks(contentHtml);
+        var result = new List<(string Heading, string BodyXhtml)>();
+        var currentHeading = fallbackTitle;
+        var currentBlocks = new List<RichBlock>();
+
+        void Flush()
+        {
+            if (currentBlocks.Count > 0)
+            {
+                result.Add((currentHeading, RichFormatConverter.BlocksToHtml(currentBlocks)));
+                currentBlocks.Clear();
+            }
+        }
+
+        foreach (var b in blocks)
+        {
+            if (b.Kind == "page-break")
+            {
+                Flush();
+                continue;
+            }
+            if (b.Kind == "h1")
+            {
+                Flush();
+                var h = string.Concat(b.Runs.Select(r => r.Text)).Trim();
+                currentHeading = string.IsNullOrWhiteSpace(h) ? $"Section {result.Count + 1}" : h;
+                continue;
+            }
+            currentBlocks.Add(b);
+        }
+
+        Flush();
+        if (result.Count == 0)
+        {
+            result.Add((fallbackTitle, RichFormatConverter.BlocksToHtml(blocks)));
+        }
+        return result;
+    }
+
+    private static string BuildPlainBodyXhtml(string body)
     {
         var paras = body.Replace("\r\n", "\n").Replace('\r', '\n')
             .Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -194,7 +238,11 @@ public static class EpubExporterService
             sb.AppendLine($"  <p{cls}>{encoded}</p>");
             isFirst = false;
         }
+        return sb.ToString();
+    }
 
+    private static string WrapChapterXhtmlDocument(string heading, string bodyXhtml)
+    {
         return $$"""
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE html>
@@ -205,7 +253,8 @@ public static class EpubExporterService
             </head>
             <body>
               <h1 class="chapter-title">{{WebUtility.HtmlEncode(heading)}}</h1>
-            {{sb}}</body>
+            {{bodyXhtml}}
+            </body>
             </html>
             """;
     }

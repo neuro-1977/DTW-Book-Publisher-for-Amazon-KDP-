@@ -541,6 +541,14 @@ textarea {
   background: var(--accent-bright);
 }
 
+.btn-primary:disabled {
+  background: var(--bg-elevated);
+  color: var(--text-dim);
+  border-color: var(--border-subtle);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
 .btn-secondary {
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -860,6 +868,568 @@ textarea {
 
 .log-line.guard {
   color: var(--sem-amber);
+}
+
+/* ==========================================================================
+   Distraction-Free Author Writing Desk (Simple UI, Smart UX)
+   Minimal collapsible bar, contextual bubble toolbar, / slash commands,
+   Focus Mode dimming, Smart Paste undo, drag-and-drop resizable media
+   ========================================================================== */
+
+.rich-desk-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rich-desk-wrap.focus-zen {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: var(--bg-void);
+  padding: 20px clamp(20px, 12vw, 220px);
+  overflow-y: auto;
+}
+
+.rich-desk-wrap.focus-zen .rich-editor-canvas {
+  flex: 1;
+  min-height: calc(100vh - 150px);
+  max-height: none;
+  max-width: 780px;
+  width: 100%;
+  margin: 0 auto;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.35);
+  padding: 32px 40px;
+}
+
+.rich-minibar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: opacity 0.28s ease;
+}
+
+.rich-minibar.typing-quiet {
+  opacity: 0.58;
+}
+
+.rich-minibar:hover,
+.rich-minibar:focus-within {
+  opacity: 1;
+}
+
+.rich-editor-canvas ul.desk-checklist {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.rich-editor-canvas ul.desk-checklist li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.rich-minibar-left,
+.rich-minibar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rich-menu-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.rich-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-frame);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rich-dropdown-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.rich-dropdown-item:hover {
+  background: var(--accent-surface);
+  color: var(--accent-bright);
+}
+
+.rich-dropdown-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 0;
+}
+
+.rich-toolbar,
+.rich-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.rich-tb-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.rich-tb-group:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.rich-tb-btn {
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rich-tb-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-surface);
+}
+
+.rich-tb-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-surface);
+  color: var(--accent-bright);
+}
+
+.rich-tb-size {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 34px;
+  text-align: center;
+}
+
+.rich-tb-select {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/* Contextual Floating Bubble Toolbar (appears only when text is selected) */
+.rich-float-bubble {
+  position: fixed;
+  z-index: 9600;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.58);
+}
+
+.rich-float-bubble .rich-tb-btn {
+  min-height: 26px;
+  padding: 3px 8px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.rich-float-bubble .rich-tb-btn:hover {
+  background: var(--accent-surface);
+  border-color: var(--border-subtle);
+}
+
+.rich-float-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 3px;
+}
+
+/* Inline / Slash Command Menu */
+.rich-slash-menu {
+  position: fixed;
+  z-index: 9600;
+  width: 264px;
+  max-height: 276px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rich-slash-head {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.rich-slash-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.rich-slash-item.selected,
+.rich-slash-item:hover {
+  background: var(--accent-surface);
+  color: var(--accent-bright);
+}
+
+.rich-slash-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Smart Paste Notification Pill */
+.rich-paste-toast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--accent-surface);
+  border: 1px solid var(--border-strong);
+  font-size: 13px;
+}
+
+/* Writing Canvas */
+.rich-editor-canvas {
+  min-height: 480px;
+  max-height: 700px;
+  overflow-y: auto;
+  padding: 32px clamp(24px, 5vw, 56px);
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-frame);
+  color: var(--text-primary);
+  line-height: 1.8;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.rich-editor-canvas:focus {
+  border-color: var(--border-strong);
+}
+
+.rich-editor-canvas.drag-over {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--accent-surface);
+}
+
+/* Focus Mode dims inactive paragraphs */
+.rich-editor-canvas.focus-mode > * {
+  opacity: 0.30;
+  transition: opacity 0.18s ease;
+}
+
+.rich-editor-canvas.focus-mode > *.focus-active {
+  opacity: 1;
+}
+
+.rich-editor-canvas h1 {
+  font-size: 1.55em;
+  text-align: center;
+  margin: 1.2em 0 0.7em;
+  letter-spacing: 0.03em;
+}
+
+.rich-editor-canvas h2 {
+  font-size: 1.28em;
+  margin: 1em 0 0.5em;
+}
+
+.rich-editor-canvas p {
+  margin: 0 0 0.9em;
+}
+
+.rich-editor-canvas blockquote {
+  margin: 0.8em 1.8em;
+  padding: 8px 14px;
+  border-left: 3px solid var(--accent);
+  font-style: italic;
+  background: var(--accent-surface);
+  border-radius: 4px;
+}
+
+.rich-editor-canvas pre.desk-code {
+  margin: 1em 0;
+  padding: 12px 14px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.rich-editor-canvas table.desk-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 14px;
+}
+
+.rich-editor-canvas table.desk-table th,
+.rich-editor-canvas table.desk-table td {
+  border: 1px solid var(--border-strong);
+  padding: 7px 10px;
+  min-width: 60px;
+}
+
+.rich-editor-canvas table.desk-table th {
+  background: var(--bg-elevated);
+  font-weight: 700;
+}
+
+/* Smooth Drag-and-Drop Resizable Media */
+.rich-editor-canvas figure.desk-img-wrap {
+  margin: 1.1em auto;
+  text-align: center;
+  user-select: none;
+}
+
+.rich-editor-canvas figure.desk-img-wrap img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 2px solid transparent;
+  transition: border-color 0.14s ease;
+}
+
+.rich-editor-canvas figure.desk-img-wrap img.desk-img-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-surface);
+}
+
+.desk-img-overlay {
+  position: fixed;
+  z-index: 9550;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+}
+
+.desk-img-controls {
+  position: absolute;
+  top: -36px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+
+.desk-img-handle {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--accent);
+  border: 2px solid var(--bg-panel);
+  cursor: nwse-resize;
+  pointer-events: auto;
+}
+
+.rich-editor-canvas hr.scene-break {
+  border: none;
+  text-align: center;
+  margin: 1.4em 0;
+}
+
+.rich-editor-canvas hr.scene-break::after {
+  content: '* * *';
+  letter-spacing: 0.45em;
+  color: var(--text-secondary);
+}
+
+.rich-editor-canvas div.page-break {
+  margin: 1.6em 0;
+  border-top: 2px dashed var(--border-strong);
+  position: relative;
+  height: 18px;
+}
+
+.rich-editor-canvas div.page-break::after {
+  content: 'PAGE BREAK';
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 10px;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+}
+
+.rich-editor-canvas .read-aloud-active {
+  background: var(--sem-amber-bg);
+  outline: 1px solid var(--sem-amber-border);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.rich-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rich-drawer {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-frame);
+}
+
+.preflight-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+
+.patch-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-frame);
+}
+
+.patch-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.patch-diff-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.patch-col {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.patch-col.before {
+  background: var(--sem-amber-bg);
+  border-color: var(--sem-amber-border);
+}
+
+.patch-col.after {
+  background: var(--sem-ok-bg);
+  border-color: var(--sem-ok-border);
+}
+
+.patch-col p {
+  margin: 6px 0 0;
+}
+
+.active-pill-btn {
+  border-color: var(--accent) !important;
+  background: var(--accent-surface) !important;
 }
 
 .notice-bar {

@@ -291,6 +291,59 @@ Highlighted passage:
     }
 
     /// <summary>
+    /// Builds an author-respecting, structured PATCH_OPS review prompt for a single chapter,
+    /// injecting AuthorCraftMemory (UK/US spelling, intentional dialect/names) and Cast & Continuity
+    /// so the browser AI returns calm, surgical, one-click suggestion cards instead of essays.
+    /// </summary>
+    public static string RenderStructuredPatchReviewPrompt(
+        BookProject? project,
+        string chapterHeading,
+        string chapterText)
+    {
+        var title = string.IsNullOrWhiteSpace(project?.Metadata.Title)
+            ? "(Untitled Book)"
+            : project!.Metadata.Title.Trim();
+        var craft = project?.CraftPreferences ?? new AuthorCraftMemory();
+        var spellingRule = string.Equals(craft.SpellingVariant, "US", StringComparison.OrdinalIgnoreCase)
+            ? "Use American English spelling (color, organize, traveled)."
+            : "Use British English spelling (colour, organise, travelled). NEVER flag UK spelling as a typo.";
+        var intentionalBlock = craft.IntentionalWords is { Count: > 0 }
+            ? $"Intentional words / dialect / character names NEVER to 'correct': {string.Join(", ", craft.IntentionalWords)}."
+            : string.Empty;
+        var styleBlock = string.IsNullOrWhiteSpace(craft.StyleNotes)
+            ? string.Empty
+            : $"Author style preferences: {craft.StyleNotes.Trim()}";
+        var bibleSummary = BuildStoryBibleSummary(project);
+        var excerpt = (chapterText ?? string.Empty).Trim();
+        if (excerpt.Length > 12000) excerpt = excerpt[..12000] + "\n...[chapter continues]";
+
+        return
+$$"""
+You are a calm, respectful copy-editor reviewing "{{chapterHeading}}" from the self-written book "{{title}}".
+
+NON-NEGOTIABLE AUTHORSHIP RULES:
+1. The human author owns 100% of the prose and voice. NEVER rewrite whole paragraphs or invent plot changes.
+2. {{spellingRule}}
+{{intentionalBlock}}
+{{styleBlock}}
+3. Emit ONLY high-value, surgical suggestions (typos, continuity slips, unclear pronouns, awkward phrasing). Maximum 8 items. If the chapter reads cleanly, emit VERDICT: APPROVED and zero PATCH_OPS.
+
+OUTPUT FORMAT (REQUIRED — follow this exact structure):
+VERDICT: APPROVED | SUGGESTIONS
+PATCH_OPS:
+- OP: REPLACE | DELETE | INSERT_AFTER
+  ANCHOR: "<exact verbatim 6-12 word quote copied from the chapter>"
+  SUGGESTION: "<exact suggested replacement wording, or leave empty for DELETE>"
+  REASON: "<typo | continuity | clarity | pacing>"
+
+{{bibleSummary}}
+
+CHAPTER TEXT ({{chapterHeading}}):
+{{excerpt}}
+""".Trim();
+    }
+
+    /// <summary>
     /// Builds a comprehensive Final Editorial Pass prompt before Amazon KDP draft submission.
     /// </summary>
     public static string RenderFinalEditorialPassPrompt(BookProject? project, string? manuscriptText)
