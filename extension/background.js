@@ -38,7 +38,7 @@ async function sendHeartbeat() {
       }));
 
     await postJson('/api/extension/heartbeat', {
-      version: '1.1.0',
+      version: '1.2.0',
       tabs: summary,
     });
   } catch {
@@ -98,28 +98,82 @@ async function runGeminiScript(tabId, action, promptText) {
       function setComposerText(el, text) {
         el.focus();
         if (el.tagName === 'TEXTAREA') {
-          el.value = text;
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, text);
+          else el.value = text;
           el.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-          el.textContent = text;
-          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
         }
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          if (document.execCommand && document.execCommand('insertText', false, text)) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+          }
+        } catch {}
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
-      function clickSend() {
-        const btn =
-          document.querySelector('button[aria-label*="Send" i]') ||
-          document.querySelector('button[data-testid="send-button"]') ||
-          document.querySelector('button.send-button');
-        if (btn && !btn.disabled) {
-          btn.click();
-          return true;
+      async function clickSendWithRetry() {
+        const selectors = [
+          'button[aria-label*="Send message" i]',
+          'button[aria-label*="Send" i]',
+          'button[data-testid="send-button"]',
+          'button.send-button',
+        ];
+        for (let attempt = 0; attempt < 6; attempt++) {
+          for (const sel of selectors) {
+            const btn = document.querySelector(sel);
+            const disabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
+            if (btn && !disabled) {
+              btn.click();
+              return true;
+            }
+          }
+          await sleep(250);
         }
         return false;
       }
 
-      function getResponses() {
-        return Array.from(document.querySelectorAll('message-content, .model-response-text, model-response'));
+      function getTopLevelResponses() {
+        const primary = Array.from(document.querySelectorAll('model-response'));
+        if (primary.length > 0) return primary;
+        const secondary = Array.from(document.querySelectorAll('message-content'));
+        if (secondary.length > 0) return secondary;
+        return Array.from(document.querySelectorAll('.model-response-text'));
+      }
+
+      function extractResponseText(node) {
+        if (!node) return '';
+        const contentRoot =
+          node.querySelector('message-content .markdown, message-content, .model-response-text, .markdown') || node;
+        const clone = contentRoot.cloneNode(true);
+        // Strip Gemini's "Copy code" UI chrome and collapsible thinking panels so JSON extracts cleanly
+        clone.querySelectorAll('button, .code-block-decoration, .thought-panel, model-thoughts, .buttons').forEach((n) => n.remove());
+        const raw = (clone.innerText || clone.textContent || '').trim();
+        return raw.replace(/^\s*json\s*\n\s*copy\s+code\s*\n/i, '').trim();
+      }
+
+      function isGeminiGenerating() {
+        const stopSelectors = [
+          'button[aria-label*="Stop" i]',
+          'button[mattooltip*="Stop" i]',
+          'button[data-testid="stop-button"]',
+          '.stop-icon',
+          'mat-icon[fonticon="stop"]',
+        ];
+        for (const sel of stopSelectors) {
+          const el = document.querySelector(sel);
+          if (el && el.offsetParent !== null) return true;
+        }
+        return Boolean(document.querySelector('model-response[aria-busy="true"], [aria-busy="true"] .loading-indicator'));
       }
 
       function getGeneratedImages() {
@@ -173,19 +227,21 @@ async function runGeminiScript(tabId, action, promptText) {
         return { ok: false, error: 'Gemini composer not found in your Chrome tab (ensure you are signed in).' };
       }
 
-      const priorCount = getResponses().length;
+      const priorResps = getTopLevelResponses();
+      const priorCount = priorResps.length;
+      const priorLastText = priorCount > 0 ? extractResponseText(priorResps[priorCount - 1]) : '';
       const priorImgCount = getGeneratedImages().length;
 
       if (prompt) {
         setComposerText(composer, prompt);
-        await sleep(300);
+        await sleep(350);
       }
 
       if (mode === 'gemini-prefill') {
         return { ok: true, prefilled: true, reply: '' };
       }
 
-      if (!clickSend()) {
+      if (!(await clickSendWithRetry())) {
         composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
       }
 
@@ -202,21 +258,23 @@ async function runGeminiScript(tabId, action, promptText) {
         return { ok: false, error: 'Cover generation timed out waiting for image in Gemini.' };
       }
 
-      // gemini-ask: wait for stable reply text
-      const deadline = Date.now() + 75000;
+      // gemini-ask: wait for new/updated top-level response to complete streaming
+      const deadline = Date.now() + 80000;
       let lastText = '';
       let stableSince = 0;
       while (Date.now() < deadline) {
-        await sleep(700);
-        const resps = getResponses();
-        if (resps.length <= priorCount) continue;
-        const latest = (resps[resps.length - 1].innerText || '').trim();
-        if (latest.length < 30) continue;
-        const stopBtn = document.querySelector('button[aria-label*="Stop" i]');
-        const generating = stopBtn && stopBtn.offsetParent !== null;
+        await sleep(750);
+        const resps = getTopLevelResponses();
+        if (resps.length === 0) continue;
+        const latest = extractResponseText(resps[resps.length - 1]);
+        const isNewTurn = resps.length > priorCount || (latest.length >= 25 && latest !== priorLastText);
+        if (!isNewTurn || latest.length < 20) continue;
+        const generating = isGeminiGenerating();
         if (latest === lastText && !generating) {
           if (!stableSince) stableSince = Date.now();
-          if (Date.now() - stableSince >= 2200) {
+          const hasBalancedJson = latest.includes('{') && latest.includes('}');
+          const neededStableMs = hasBalancedJson ? 1500 : 2400;
+          if (Date.now() - stableSince >= neededStableMs) {
             return { ok: true, reply: latest };
           }
         } else {
@@ -270,36 +328,70 @@ async function runGenericAiProviderScript(tabId, provider, mode, promptText) {
           if (setter) setter.call(el, text);
           else el.value = text;
           el.dispatchEvent(new Event('input', { bubbles: true }));
-        } else {
-          el.textContent = text;
-          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
         }
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          if (document.execCommand && document.execCommand('insertText', false, text)) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+          }
+        } catch {}
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
-      function clickSend() {
+      async function clickSendWithRetry() {
         const selectors = prov === 'chatgpt'
           ? ['button[data-testid="send-button"]', 'button[aria-label*="Send" i]']
           : prov === 'claude'
             ? ['button[aria-label*="Send Message" i]', 'button[aria-label*="Send" i]', 'button[type="submit"]']
-            : ['button[aria-label*="Send" i]', 'button[data-testid="send-button"]', 'button.send-button'];
-        for (const sel of selectors) {
-          const btn = document.querySelector(sel);
-          if (btn && !btn.disabled) {
-            btn.click();
-            return true;
+            : ['button[aria-label*="Send message" i]', 'button[aria-label*="Send" i]', 'button[data-testid="send-button"]', 'button.send-button'];
+        for (let attempt = 0; attempt < 6; attempt++) {
+          for (const sel of selectors) {
+            const btn = document.querySelector(sel);
+            const disabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
+            if (btn && !disabled) {
+              btn.click();
+              return true;
+            }
           }
+          await sleep(250);
         }
         return false;
       }
 
-      function getResponses() {
+      function getTopLevelResponses() {
         if (prov === 'chatgpt') {
-          return Array.from(document.querySelectorAll('[data-message-author-role="assistant"], article .markdown'));
+          const primary = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+          return primary.length > 0 ? primary : Array.from(document.querySelectorAll('article .markdown'));
         }
         if (prov === 'claude') {
-          return Array.from(document.querySelectorAll('[data-testid="assistant-message"], .font-claude-message, .font-claude-response'));
+          const primary = Array.from(document.querySelectorAll('[data-testid="assistant-message"]'));
+          return primary.length > 0 ? primary : Array.from(document.querySelectorAll('.font-claude-message, .font-claude-response'));
         }
-        return Array.from(document.querySelectorAll('message-content, .model-response-text, model-response'));
+        const primary = Array.from(document.querySelectorAll('model-response'));
+        if (primary.length > 0) return primary;
+        const secondary = Array.from(document.querySelectorAll('message-content'));
+        return secondary.length > 0 ? secondary : Array.from(document.querySelectorAll('.model-response-text'));
+      }
+
+      function extractCleanText(node) {
+        if (!node) return '';
+        const root = prov === 'gemini'
+          ? (node.querySelector('message-content .markdown, message-content, .model-response-text, .markdown') || node)
+          : node;
+        const clone = root.cloneNode(true);
+        clone.querySelectorAll('button, .code-block-decoration, .thought-panel, model-thoughts').forEach((n) => n.remove());
+        return (clone.innerText || clone.textContent || '')
+          .replace(/^\s*json\s*\n\s*copy\s+code\s*\n/i, '')
+          .trim();
       }
 
       const composer = findComposer();
@@ -307,7 +399,9 @@ async function runGenericAiProviderScript(tabId, provider, mode, promptText) {
         return { ok: false, error: `Could not find ${prov} prompt box (make sure you are signed into ${prov} in Chrome, or switch AI provider).` };
       }
 
-      const priorCount = getResponses().length;
+      const priorResps = getTopLevelResponses();
+      const priorCount = priorResps.length;
+      const priorLastText = priorCount > 0 ? extractCleanText(priorResps[priorCount - 1]) : '';
       if (prompt) {
         setComposerText(composer, prompt);
         await sleep(350);
@@ -317,28 +411,30 @@ async function runGenericAiProviderScript(tabId, provider, mode, promptText) {
         return { ok: true, prefilled: true, reply: `Prefilled prompt directly inside your logged-in ${prov} tab.`, error: `provider:${prov}` };
       }
 
-      if (!clickSend()) {
+      if (!(await clickSendWithRetry())) {
         composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
       }
 
-      const deadline = Date.now() + 80000;
+      const deadline = Date.now() + 85000;
       let lastText = '';
       let stableSince = 0;
       while (Date.now() < deadline) {
         await sleep(750);
         const bodyText = (document.body?.innerText || '').toLowerCase();
         if (bodyText.includes('reached your limit') || bodyText.includes('message limit reached') || bodyText.includes('usage limit reached')) {
-          return { ok: false, error: `${prov} reached its free-tier cap. Switch AI Provider to another logged-in tab (Gemini, ChatGPT, or Claude) and click Check Chapter again.` };
+          return { ok: false, error: `${prov} reached its free-tier cap. Switch AI Provider to another logged-in tab (Gemini, ChatGPT, or Claude) and try again.` };
         }
-        const resps = getResponses();
-        if (resps.length <= priorCount) continue;
-        const latest = (resps[resps.length - 1].innerText || '').trim();
-        if (latest.length < 15) continue;
-        const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid="stop-button"]');
-        const generating = stopBtn && stopBtn.offsetParent !== null;
+        const resps = getTopLevelResponses();
+        if (resps.length === 0) continue;
+        const latest = extractCleanText(resps[resps.length - 1]);
+        const isNewTurn = resps.length > priorCount || (latest.length >= 20 && latest !== priorLastText);
+        if (!isNewTurn || latest.length < 15) continue;
+        const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[mattooltip*="Stop" i], button[data-testid="stop-button"], .stop-icon');
+        const generating = Boolean(stopBtn && stopBtn.offsetParent !== null);
         if (latest === lastText && !generating) {
           if (!stableSince) stableSince = Date.now();
-          if (Date.now() - stableSince >= 2200) {
+          const hasBalancedJson = latest.includes('{') && latest.includes('}');
+          if (Date.now() - stableSince >= (hasBalancedJson ? 1500 : 2300)) {
             return { ok: true, reply: latest, error: `provider:${prov}` };
           }
         } else {

@@ -14,13 +14,16 @@ public sealed record ManuscriptDocument(
     int WordCount,
     bool ExistsOnDisk,
     string ContentHtml = "",
-    string OriginalBackupPath = "");
+    string OriginalBackupPath = "",
+    string DocTitle = "",
+    string DocAuthor = "",
+    string DetectedVariant = "");
 
 /// <summary>
 /// Native C#/.NET multi-format manuscript reader and writer.
-/// Reads: .pdf, .docx, .epub, .odt, .rtf, .html, .htm, .txt, .md.
-/// Writes: KDP-ready Word .docx (or .txt/.md when editing plain text),
-/// enforcing public repo hygiene (never writes inside a Git working tree).
+/// Reads: .doc (legacy Word 97-2003 OLE2 binary), .docx, .pdf, .epub, .odt, .rtf, .html, .htm, .txt, .md.
+/// Writes: KDP-ready Word .docx (or .rtf/.txt/.md), preserving untouched original source files
+/// and enforcing public repo hygiene (never writes inside a Git working tree).
 /// </summary>
 public static partial class ManuscriptService
 {
@@ -29,7 +32,7 @@ public static partial class ManuscriptService
 
     public static readonly string[] SupportedReadExtensions =
     [
-        ".pdf", ".docx", ".epub", ".odt", ".rtf", ".txt", ".md", ".html", ".htm"
+        ".doc", ".docx", ".pdf", ".epub", ".odt", ".rtf", ".txt", ".md", ".html", ".htm"
     ];
 
     public static string GetDefaultManuscriptsDirectory()
@@ -60,9 +63,24 @@ public static partial class ManuscriptService
 
         string normalized;
         string contentHtml;
+        string docTitle = string.Empty;
+        string docAuthor = string.Empty;
+        string detectedVariant = ext.TrimStart('.');
 
         switch (ext)
         {
+            case ".doc":
+            {
+                var docRes = LegacyDocReader.Read(fullPath);
+                normalized = CleanImportedManuscript(docRes.PlainText);
+                contentHtml = string.IsNullOrWhiteSpace(docRes.RichHtml)
+                    ? RichFormatConverter.PlainTextToRichHtml(normalized)
+                    : docRes.RichHtml;
+                docTitle = docRes.DocTitle;
+                docAuthor = docRes.DocAuthor;
+                detectedVariant = docRes.DetectedVariant;
+                break;
+            }
             case ".rtf":
             {
                 var blocks = RichFormatConverter.ParseRtfToBlocks(File.ReadAllText(fullPath, Encoding.Latin1));
@@ -75,6 +93,7 @@ public static partial class ManuscriptService
                 var blocks = RichFormatConverter.ReadDocxToBlocks(fullPath);
                 contentHtml = RichFormatConverter.BlocksToHtml(blocks);
                 normalized = CleanImportedManuscript(RichFormatConverter.BlocksToPlainText(blocks));
+                (docTitle, docAuthor) = TryReadDocxCoreProperties(fullPath);
                 break;
             }
             case ".odt":
@@ -117,7 +136,37 @@ public static partial class ManuscriptService
                     $"Unsupported manuscript format '{ext}'. Supported formats: {string.Join(", ", SupportedReadExtensions)}.");
         }
 
-        return new ManuscriptDocument(fullPath, ext.TrimStart('.'), normalized, CountWords(normalized), true, contentHtml, string.Empty);
+        return new ManuscriptDocument(
+            fullPath,
+            ext.TrimStart('.'),
+            normalized,
+            CountWords(normalized),
+            true,
+            contentHtml,
+            string.Empty,
+            docTitle,
+            docAuthor,
+            detectedVariant);
+    }
+
+    private static (string Title, string Author) TryReadDocxCoreProperties(string docxPath)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(docxPath);
+            var coreEntry = archive.GetEntry("docProps/core.xml");
+            if (coreEntry is null) return (string.Empty, string.Empty);
+            using var stream = coreEntry.Open();
+            var doc = XDocument.Load(stream);
+            XNamespace dc = "http://purl.org/dc/elements/1.1/";
+            var title = (doc.Descendants(dc + "title").FirstOrDefault()?.Value ?? string.Empty).Trim();
+            var author = (doc.Descendants(dc + "creator").FirstOrDefault()?.Value ?? string.Empty).Trim();
+            return (title, author);
+        }
+        catch
+        {
+            return (string.Empty, string.Empty);
+        }
     }
 
     public static string EnsureOriginalBackup(string sourceFilePath, string? projectId = null)

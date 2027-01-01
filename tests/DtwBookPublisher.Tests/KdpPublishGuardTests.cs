@@ -806,4 +806,263 @@ public sealed class KdpPublishGuardTests
                 Directory.Delete(tempStore, recursive: true);
         }
     }
+
+    [Fact]
+    public void LegacyDocReader_ParsesTrueOle2Word97BinaryDocWithMetadataAndFieldCodes()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-legacy-doc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var docPath = Path.Combine(tempDir, "harbour_mystery_final.doc");
+            // Piece 1 (compressed Win1252 with Word field code + smart em-dash 0x97 + paragraph \r)
+            var piece1Raw = "Harbour Secrets\rby Clara Bennett\r\u0013 TOC \\o \"1-3\" \u0014Chapter 1: Fog\u0015\rThe bell tolled \u0097 softly.\r";
+            // Piece 2 (UTF-16LE Unicode piece)
+            var piece2Raw = "Chapter 2: Dawn\r“We found the ledger,” Inspector Hale murmured.\r";
+
+            var binaryDoc = BuildSyntheticWord97Ole2Doc(piece1Raw, piece2Raw, "Harbour Secrets", "Clara Bennett");
+            File.WriteAllBytes(docPath, binaryDoc);
+
+            var loaded = ManuscriptService.Load(docPath);
+            Assert.True(loaded.ExistsOnDisk);
+            Assert.Equal("doc", loaded.Format);
+            Assert.Equal("word97-ole2", loaded.DetectedVariant);
+            Assert.Equal("Harbour Secrets", loaded.DocTitle);
+            Assert.Equal("Clara Bennett", loaded.DocAuthor);
+            Assert.Contains("Chapter 1: Fog", loaded.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain("TOC \\o", loaded.Content, StringComparison.Ordinal);
+            Assert.Contains("The bell tolled — softly.", loaded.Content, StringComparison.Ordinal);
+            Assert.Contains("Chapter 2: Dawn", loaded.Content, StringComparison.Ordinal);
+            Assert.Contains("Inspector Hale murmured.", loaded.Content, StringComparison.Ordinal);
+
+            // Saving edits from legacy .doc writes a KDP-ready .docx without overwriting the original .doc
+            var saved = ManuscriptService.Save(docPath, loaded.Content + "\n\nEpilogue\n\nAll was calm.");
+            Assert.Equal("docx", saved.Format);
+            Assert.EndsWith(".docx", saved.FilePath, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(docPath));
+            Assert.True(File.Exists(saved.FilePath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LegacyDocReader_HandlesDisguisedRtfAndHtmlSavedWithDocExtension()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "dtw-disguised-doc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var rtfDocPath = Path.Combine(tempDir, "old_story.doc");
+            File.WriteAllText(rtfDocPath, @"{\rtf1\ansi Chapter 1\par The lantern glowed in the mist.}");
+            var rtfLoaded = ManuscriptService.Load(rtfDocPath);
+            Assert.Equal("rtf-as-doc", rtfLoaded.DetectedVariant);
+            Assert.Contains("The lantern glowed in the mist.", rtfLoaded.Content, StringComparison.Ordinal);
+
+            var htmlDocPath = Path.Combine(tempDir, "web_story.doc");
+            File.WriteAllText(htmlDocPath, "<html><body><h1>Chapter 1</h1><p>Salt air drifted inland.</p></body></html>");
+            var htmlLoaded = ManuscriptService.Load(htmlDocPath);
+            Assert.Equal("html-as-doc", htmlLoaded.DetectedVariant);
+            Assert.Contains("Salt air drifted inland.", htmlLoaded.Content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ManuscriptAnalyzer_LocalFirstScanExtractsTitleSubtitleAuthorChaptersCategoriesAndUnresolved()
+    {
+        const string ms = """
+            The Lantern at Moor's Edge
+            A Coastal Village Mystery
+            by Eleanor Vance
+
+            Chapter 1: Low Tide
+
+            Inspector Hargrave studied the clue near the harbour cottage while searching for the missing suspect.
+
+            Chapter 2: High Water
+
+            Detective Clara Whitmore checked every alibi in the quiet village before uncovering the murder secret.
+            """;
+
+        var draft = new BookProject { Metadata = new BookMetadata { Title = "Untitled Book Draft" } };
+        var res = ManuscriptAnalyzerService.Analyze(ms, draft, sourceFileName: "lantern_draft.doc");
+
+        Assert.Equal("The Lantern at Moor's Edge", res.SuggestedTitle);
+        Assert.Equal("A Coastal Village Mystery", res.SuggestedSubtitle);
+        Assert.Equal("Eleanor", res.SuggestedAuthorFirstName);
+        Assert.Equal("Vance", res.SuggestedAuthorLastName);
+        Assert.Equal(2, res.Sections.Count);
+        Assert.NotNull(res.SuggestedCategories);
+        Assert.Contains(res.SuggestedCategories!, c => c.Contains("Mystery", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(res.UnresolvedFields!);
+    }
+
+    [Fact]
+    public void GeminiPartnerService_HardenedParserHandlesAliasedKeysTrailingCommasSmartQuotesAndProseFallback()
+    {
+        const string messyJsonReply = """
+            json
+            Copy code
+            {
+              “bookTitle”: “Tides of Cornwell”,
+              “subtitle”: “Book One”,
+              “author”: “Eleanor M. Vance”,
+              “description”: “A warm village mystery set on the Cornish cliffs.”,
+              “keywords”: “cozy mystery, cornwall, lighthouse, village secrets”,
+              “genres”: [“Fiction > Mystery & Detective > Cozy”,],
+              “characters”: [
+                { “name”: “Clara”, “role”: “Sleuth”, “notes”: “Lives by the harbour.”, },
+              ],
+            }
+            """;
+
+        var draft = new BookProject { Metadata = new BookMetadata { Title = "Untitled Book Draft" } };
+        var local = ManuscriptAnalyzerService.Analyze("Chapter 1\n\nClara watched the tide.", draft);
+        var parsed = GeminiPartnerService.ParseAutofillProposal(messyJsonReply, draft, local);
+
+        Assert.True(parsed.CapturedFromGemini);
+        Assert.Equal("Tides of Cornwell", parsed.SuggestedTitle);
+        Assert.Equal("Book One", parsed.SuggestedSubtitle);
+        Assert.Equal("Eleanor M.", parsed.SuggestedAuthorFirstName);
+        Assert.Equal("Vance", parsed.SuggestedAuthorLastName);
+        Assert.Contains("Cornish cliffs", parsed.BlurbOptions[0].BlurbHtml, StringComparison.Ordinal);
+        Assert.Contains("cornwall", parsed.SuggestedKeywords);
+        Assert.Single(parsed.SuggestedCategories);
+        Assert.Single(parsed.StoryBibleEntries);
+
+        // Unstructured prose fallback
+        const string proseReply = "Title: Cliffside Echoes\nSubtitle: A Sea Tale\nAuthor: Clara Bennett\nKeywords: coast, lighthouse, storm";
+        var parsedProse = GeminiPartnerService.ParseAutofillProposal(proseReply, draft, local);
+        Assert.Equal("Cliffside Echoes", parsedProse.SuggestedTitle);
+        Assert.Equal("Clara", parsedProse.SuggestedAuthorFirstName);
+        Assert.Equal("Bennett", parsedProse.SuggestedAuthorLastName);
+        Assert.Contains("lighthouse", parsedProse.SuggestedKeywords);
+    }
+
+    private static byte[] BuildSyntheticWord97Ole2Doc(string win1252Piece1, string unicodePiece2, string oleTitle, string oleAuthor)
+    {
+        const int SectorSize = 512;
+        const uint FreeSect = 0xFFFFFFFF;
+        const uint EndOfChain = 0xFFFFFFFE;
+        const uint FatSect = 0xFFFFFFFD;
+
+        // Build WordDocument stream: 512-byte FIB header + Piece 1 (Win1252 bytes) + Piece 2 (UTF-16LE bytes)
+        var p1Bytes = win1252Piece1.Select(c => (byte)c).ToArray();
+        var p2Bytes = System.Text.Encoding.Unicode.GetBytes(unicodePiece2);
+        var p1Offset = 0x0200;
+        var p2Offset = p1Offset + p1Bytes.Length;
+        if (p2Offset % 2 != 0) p2Offset++;
+
+        var wordDoc = new byte[Math.Max(4096, p2Offset + p2Bytes.Length)];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(wordDoc.AsSpan(0x0000, 2), 0xA5EC);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(wordDoc.AsSpan(0x000A, 2), 0x0200); // fWhichTblStm = 1Table
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(wordDoc.AsSpan(0x004C, 4), win1252Piece1.Length + unicodePiece2.Length);
+        Array.Copy(p1Bytes, 0, wordDoc, p1Offset, p1Bytes.Length);
+        Array.Copy(p2Bytes, 0, wordDoc, p2Offset, p2Bytes.Length);
+
+        // Build 1Table stream with Clx -> Pcdt (2 pieces: compressed Win1252 + uncompressed UTF-16LE)
+        var lcbPcdt = 4 * 3 + 8 * 2; // 28 bytes
+        var tableStream = new byte[4096];
+        var fcClx = 0u;
+        tableStream[0] = 0x02; // clxt = Pcdt
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tableStream.AsSpan(1, 4), lcbPcdt);
+        // CPs: 0, len1, len1 + len2
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tableStream.AsSpan(5, 4), 0u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tableStream.AsSpan(9, 4), (uint)win1252Piece1.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tableStream.AsSpan(13, 4), (uint)(win1252Piece1.Length + unicodePiece2.Length));
+        // PCD 0 (compressed Win1252: fc = (p1Offset * 2) | 0x40000000)
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tableStream.AsSpan(17 + 2, 4), ((uint)p1Offset * 2u) | 0x4000_0000u);
+        // PCD 1 (UTF-16LE: fc = p2Offset)
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tableStream.AsSpan(25 + 2, 4), (uint)p2Offset);
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(wordDoc.AsSpan(0x01A2, 4), fcClx);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(wordDoc.AsSpan(0x01A6, 4), (uint)(5 + lcbPcdt));
+
+        // Build \x05SummaryInformation OLE property set (>= 4096 bytes so it uses regular FAT sectors)
+        var summary = new byte[4096];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(summary.AsSpan(0, 2), 0xFFFE);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(24, 4), 1u);
+        const int secOff = 48;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(44, 4), (uint)secOff);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + 4, 4), 2u); // 2 props
+        var titleBytes = System.Text.Encoding.ASCII.GetBytes(oleTitle + "\0");
+        var authorBytes = System.Text.Encoding.ASCII.GetBytes(oleAuthor + "\0");
+        const int relTitle = 8 + 16; // 24
+        var relAuthor = relTitle + 8 + titleBytes.Length;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + 8, 4), 2u); // PIDSI_TITLE
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + 12, 4), (uint)relTitle);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + 16, 4), 4u); // PIDSI_AUTHOR
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + 20, 4), (uint)relAuthor);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + relTitle, 4), 30u); // VT_LPSTR
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + relTitle + 4, 4), (uint)titleBytes.Length);
+        Array.Copy(titleBytes, 0, summary, secOff + relTitle + 8, titleBytes.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + relAuthor, 4), 30u); // VT_LPSTR
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(summary.AsSpan(secOff + relAuthor + 4, 4), (uint)authorBytes.Length);
+        Array.Copy(authorBytes, 0, summary, secOff + relAuthor + 8, authorBytes.Length);
+
+        // Layout sectors: 0 = FAT, 1 = Directory, 2..9 = WordDocument (8 sectors), 10..17 = 1Table (8 sectors), 18..25 = SummaryInfo (8 sectors)
+        const int totalSectors = 26;
+        var ole = new byte[(totalSectors + 1) * SectorSize];
+
+        // Header (sector -1)
+        byte[] magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        Array.Copy(magic, 0, ole, 0, 8);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(ole.AsSpan(0x18, 2), 0x003E);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(ole.AsSpan(0x1A, 2), 0x0003);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(ole.AsSpan(0x1C, 2), 0xFFFE);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(ole.AsSpan(0x1E, 2), 9); // 512 bytes
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(ole.AsSpan(0x20, 2), 6); // 64 bytes
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x2C, 4), 1u); // 1 FAT sector
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x30, 4), 1u); // first dir sector = 1
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x38, 4), 4096u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x3C, 4), EndOfChain);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x44, 4), EndOfChain);
+        for (var i = 0; i < 109; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(0x4C + i * 4, 4), i == 0 ? 0u : FreeSect);
+
+        // Sector 0: FAT
+        var fatSpan = ole.AsSpan(SectorSize, SectorSize);
+        for (var i = 0; i < 128; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(i * 4, 4), FreeSect);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(0 * 4, 4), FatSect);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fatSpan.Slice(1 * 4, 4), EndOfChain);
+        void Chain(int start, int count)
+        {
+            for (var k = 0; k < count; k++)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ole.AsSpan(SectorSize + (start + k) * 4, 4), k == count - 1 ? EndOfChain : (uint)(start + k + 1));
+        }
+        Chain(2, 8);
+        Chain(10, 8);
+        Chain(18, 8);
+
+        // Sector 1: Directory (4 entries x 128 bytes)
+        void WriteDir(int idx, string name, byte type, uint startSec, uint size)
+        {
+            var d = ole.AsSpan(2 * SectorSize + idx * 128, 128);
+            var nb = System.Text.Encoding.Unicode.GetBytes(name + "\0");
+            nb.CopyTo(d);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(d.Slice(0x40, 2), (ushort)nb.Length);
+            d[0x42] = type;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(d.Slice(0x74, 4), startSec);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(d.Slice(0x78, 4), size);
+        }
+        WriteDir(0, "Root Entry", 5, EndOfChain, 0);
+        WriteDir(1, "WordDocument", 2, 2, (uint)wordDoc.Length);
+        WriteDir(2, "1Table", 2, 10, (uint)tableStream.Length);
+        WriteDir(3, "\x05SummaryInformation", 2, 18, (uint)summary.Length);
+
+        // Copy stream payloads
+        Array.Copy(wordDoc, 0, ole, (2 + 1) * SectorSize, wordDoc.Length);
+        Array.Copy(tableStream, 0, ole, (10 + 1) * SectorSize, tableStream.Length);
+        Array.Copy(summary, 0, ole, (18 + 1) * SectorSize, summary.Length);
+        return ole;
+    }
 }

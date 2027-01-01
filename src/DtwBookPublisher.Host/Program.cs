@@ -58,7 +58,7 @@ public static class Program
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
         });
 
-        const string appVersion = "1.1.0";
+        const string appVersion = "1.2.0";
 
         builder.Services.AddSingleton(_ => new ProjectStore());
         builder.Services.AddSingleton(_ => KdpDomSelectors.CreateDefaultLiveSelectors());
@@ -504,8 +504,93 @@ public static class Program
 
         app.MapPost("/api/manuscript/analyze", (AnalyzeManuscriptRequest request) =>
         {
-            var result = ManuscriptAnalyzerService.Analyze(request.Content, request.Project);
+            var result = ManuscriptAnalyzerService.Analyze(
+                request.Content,
+                request.Project,
+                request.DocTitle,
+                request.DocAuthor,
+                request.SourceFileName);
             return Results.Ok(result);
+        });
+
+        app.MapPost("/api/manuscript/local-autofill", (LocalAutofillRequest request) =>
+        {
+            var project = request.Project ?? new BookProject();
+            var text = request.ManuscriptText ?? string.Empty;
+            var html = request.ManuscriptHtml ?? string.Empty;
+            var format = string.Empty;
+            var detectedVariant = string.Empty;
+            var docTitle = string.Empty;
+            var docAuthor = string.Empty;
+            var sourceFileName = !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath)
+                ? Path.GetFileName(project.Assets.ManuscriptPath)
+                : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath))
+            {
+                if (!File.Exists(project.Assets.ManuscriptPath))
+                {
+                    return Results.BadRequest(new
+                    {
+                        ok = false,
+                        error = $"Attached manuscript file was not found on disk: {project.Assets.ManuscriptPath}"
+                    });
+                }
+
+                try
+                {
+                    var loaded = ManuscriptService.Load(project.Assets.ManuscriptPath);
+                    text = loaded.Content;
+                    html = loaded.ContentHtml;
+                    format = loaded.Format;
+                    detectedVariant = loaded.DetectedVariant;
+                    docTitle = loaded.DocTitle;
+                    docAuthor = loaded.DocAuthor;
+                }
+                catch (Exception ex)
+                {
+                    return Results.BadRequest(new
+                    {
+                        ok = false,
+                        error = $"Could not read manuscript locally: {ex.Message}"
+                    });
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    error = "No readable text found in the manuscript yet. Attach a .doc, .docx, .rtf, .pdf, .odt, .html, .md, or .txt manuscript (or write directly in Tab 2)."
+                });
+            }
+
+            var analysis = ManuscriptAnalyzerService.Analyze(text, project, docTitle, docAuthor, sourceFileName);
+            var unresolved = analysis.UnresolvedFields ?? [];
+            var formatLabel = string.IsNullOrWhiteSpace(format) ? "manuscript" : $".{format}" + (!string.IsNullOrWhiteSpace(detectedVariant) && detectedVariant != format ? $" ({detectedVariant})" : string.Empty);
+
+            return Results.Ok(new
+            {
+                ok = true,
+                source = "local",
+                format,
+                detectedVariant,
+                wordCount = analysis.WordCount,
+                manuscriptText = text,
+                manuscriptHtml = html,
+                analysis,
+                suggestedTitle = analysis.SuggestedTitle,
+                suggestedSubtitle = analysis.SuggestedSubtitle,
+                suggestedAuthorFirstName = analysis.SuggestedAuthorFirstName,
+                suggestedAuthorLastName = analysis.SuggestedAuthorLastName,
+                blurbOptions = analysis.BlurbOptions,
+                suggestedKeywords = analysis.SuggestedKeywords,
+                suggestedCategories = analysis.SuggestedCategories ?? [],
+                storyBibleEntries = analysis.SuggestedContinuityEntries,
+                unresolvedFields = unresolved,
+                message = $"Local scan read {formatLabel} ({analysis.WordCount:N0} words, {analysis.Sections.Count} chapter(s)) offline — populated book details & chapters directly."
+            });
         });
 
         var extensionFolder = Path.Combine(AppContext.BaseDirectory, "extension");
@@ -753,16 +838,39 @@ public static class Program
         {
             var project = request.Project ?? new BookProject();
             var text = request.ManuscriptText;
+            var docTitle = string.Empty;
+            var docAuthor = string.Empty;
+            var sourceFileName = !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath)
+                ? Path.GetFileName(project.Assets.ManuscriptPath)
+                : string.Empty;
+
             if (string.IsNullOrWhiteSpace(text) && !string.IsNullOrWhiteSpace(project.Assets.ManuscriptPath) && File.Exists(project.Assets.ManuscriptPath))
             {
                 try
                 {
-                    text = ManuscriptService.Load(project.Assets.ManuscriptPath).Content;
+                    var loaded = ManuscriptService.Load(project.Assets.ManuscriptPath);
+                    text = loaded.Content;
+                    docTitle = loaded.DocTitle;
+                    docAuthor = loaded.DocAuthor;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    return Results.BadRequest(new
+                    {
+                        succeeded = false,
+                        capturedFromGemini = false,
+                        message = $"Could not read attached manuscript before sending to AI Partner: {ex.Message}"
+                    });
+                }
             }
 
-            var proposal = await partner.AskAndCaptureAutofillAsync(project, text ?? string.Empty, cancellationToken: ct).ConfigureAwait(false);
+            var proposal = await partner.AskAndCaptureAutofillAsync(
+                project,
+                text ?? string.Empty,
+                cancellationToken: ct,
+                docTitle: docTitle,
+                docAuthor: docAuthor,
+                sourceFileName: sourceFileName).ConfigureAwait(false);
             return Results.Ok(proposal);
         });
 
@@ -812,7 +920,7 @@ public static class Program
             var title = isCover ? "Select Book Cover Image" : "Select Book Manuscript";
             var filter = isCover
                 ? "Cover Files (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf)|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf|All Files (*.*)|*.*"
-                : "Manuscript Files (*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm)|*.pdf;*.docx;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm|All Files (*.*)|*.*";
+                : "Manuscript Files (*.doc;*.docx;*.pdf;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm)|*.doc;*.docx;*.pdf;*.epub;*.odt;*.rtf;*.txt;*.md;*.html;*.htm|All Files (*.*)|*.*";
 
             var selectedPath = await activeWindow.PickLocalFileAsync(title, filter).ConfigureAwait(false);
             return Results.Ok(new
@@ -1159,7 +1267,13 @@ public static class Program
         string? PreviousContent = null,
         string? PreviousContentHtml = null);
     private sealed record InlineAssistRequest(string? Mode, string? SelectedText, BookProject? Project, string? SurroundingContext);
-    private sealed record AnalyzeManuscriptRequest(string? Content, BookProject? Project);
+    private sealed record AnalyzeManuscriptRequest(
+        string? Content,
+        BookProject? Project,
+        string? DocTitle = null,
+        string? DocAuthor = null,
+        string? SourceFileName = null);
+    private sealed record LocalAutofillRequest(BookProject? Project, string? ManuscriptText, string? ManuscriptHtml = null);
     private sealed record WarmupSessionRequest(string? Mode, BookProject? Project);
     private sealed record FinalPassRequest(BookProject? Project, string? ManuscriptText);
     private sealed record CaptureCoverRequest(BookProject? Project, string? Prompt, bool CaptureExistingOnly = false);

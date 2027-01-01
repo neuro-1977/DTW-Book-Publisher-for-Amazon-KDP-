@@ -201,25 +201,40 @@ public sealed partial class GeminiPartnerService
     }
 
     /// <summary>
-    /// Sends the attached manuscript excerpts to Gemini inside the user's ALREADY-LOGGED-IN Chrome
-    /// (via DTW Browser Bridge), captures Gemini's live reply, and parses structured book metadata.
-    /// Never opens a separate unauthenticated Chrome window; falls back cleanly to local analysis.
+    /// Escalates to the user's ALREADY-LOGGED-IN Chrome AI tab (Gemini, ChatGPT, or Claude via
+    /// DTW Browser Bridge) ONLY when requested or when local scanning left unresolved fields.
+    /// Captures the live reply, hardens JSON/prose parsing, and merges with local extraction.
     /// </summary>
     public async Task<GeminiAutofillProposal> AskAndCaptureAutofillAsync(
         BookProject project,
         string manuscriptText,
         string? userDataDir = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? docTitle = null,
+        string? docAuthor = null,
+        string? sourceFileName = null)
     {
-        var localFallback = ManuscriptAnalyzerService.Analyze(manuscriptText, project);
+        var localFallback = ManuscriptAnalyzerService.Analyze(manuscriptText, project, docTitle, docAuthor, sourceFileName);
+        if (string.IsNullOrWhiteSpace(manuscriptText))
+        {
+            return BuildFallbackProposal(
+                project,
+                localFallback,
+                "No manuscript text was available to send to Gemini. Attach or load a readable manuscript (.doc, .docx, .rtf, .pdf, .txt, etc.) first.");
+        }
+
         var prompt = BuildStructuredAutofillPrompt(project, manuscriptText);
+        var provider = string.IsNullOrWhiteSpace(project.CraftPreferences?.PreferredAiProvider)
+            ? "auto"
+            : project.CraftPreferences!.PreferredAiProvider;
 
         if (_extensionBridge is { IsConnected: true })
         {
             var extRes = await _extensionBridge.ExecuteJobAsync(
-                "gemini-ask",
+                "ai-ask",
                 prompt,
-                timeout: TimeSpan.FromSeconds(85),
+                mode: provider,
+                timeout: TimeSpan.FromSeconds(90),
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (extRes.Ok && !string.IsNullOrWhiteSpace(extRes.Reply))
@@ -230,14 +245,14 @@ public sealed partial class GeminiPartnerService
             return BuildFallbackProposal(
                 project,
                 localFallback,
-                $"Chrome Gemini capture returned: {extRes.Error}. Loaded instant local manuscript suggestions instead.");
+                $"Browser AI capture returned: {extRes.Error}. Applied instant local manuscript extraction instead.");
         }
 
         // Never spawn a separate unauthenticated Chrome window unexpectedly.
         return BuildFallbackProposal(
             project,
             localFallback,
-            "Loaded instant local suggestions from your manuscript. Click 'Connect My Chrome' in the top bar to capture live Gemini replies directly from your already-logged-in Chrome.");
+            "Applied instant local suggestions from your manuscript. Click 'Connect My Chrome' in the top bar if you also want optional AI Partner enhancement.");
     }
 
     public static string GetDefaultCoversDirectory()
@@ -374,85 +389,149 @@ MANUSCRIPT EXCERPTS:
         BookProject project,
         ManuscriptAnalysisResult localFallback)
     {
-        var jsonText = ExtractJsonObject(rawResponse);
+        var fallbackTitle = !ManuscriptAnalyzerService.IsPlaceholderTitle(project.Metadata.Title)
+            ? project.Metadata.Title
+            : localFallback.SuggestedTitle;
+        var fallbackSub = !string.IsNullOrWhiteSpace(project.Metadata.Subtitle)
+            ? project.Metadata.Subtitle
+            : localFallback.SuggestedSubtitle;
+        var fallbackFirst = !string.IsNullOrWhiteSpace(project.Metadata.AuthorFirstName)
+            ? project.Metadata.AuthorFirstName
+            : localFallback.SuggestedAuthorFirstName;
+        var fallbackLast = !string.IsNullOrWhiteSpace(project.Metadata.AuthorLastName)
+            ? project.Metadata.AuthorLastName
+            : localFallback.SuggestedAuthorLastName;
+        var fallbackCategories = project.Metadata.Categories is { Count: > 0 }
+            ? project.Metadata.Categories
+            : (localFallback.SuggestedCategories?.ToList() ?? []);
+
+        var jsonText = SanitizeCapturedJson(ExtractJsonObject(rawResponse));
         if (string.IsNullOrWhiteSpace(jsonText))
         {
-            return new GeminiAutofillProposal(
-                Succeeded: true,
-                CapturedFromGemini: true,
-                Message: "Captured Gemini response (unstructured text) — combined with local suggestions for editing.",
-                SuggestedTitle: project.Metadata.Title,
-                SuggestedSubtitle: project.Metadata.Subtitle,
-                SuggestedAuthorFirstName: project.Metadata.AuthorFirstName,
-                SuggestedAuthorLastName: project.Metadata.AuthorLastName,
-                BlurbOptions: localFallback.BlurbOptions,
-                SuggestedKeywords: localFallback.SuggestedKeywords,
-                SuggestedCategories: project.Metadata.Categories,
-                StoryBibleEntries: BuildFallbackBibleEntries(localFallback),
-                RawResponse: rawResponse);
+            return ParseUnstructuredReply(rawResponse, fallbackTitle, fallbackSub, fallbackFirst, fallbackLast, fallbackCategories, localFallback);
         }
 
         try
         {
-            using var doc = JsonDocument.Parse(jsonText);
+            using var doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip
+            });
             var root = doc.RootElement;
 
-            string ReadStr(string prop, string fallback = "") =>
-                root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
-                    ? (el.GetString() ?? fallback).Trim()
-                    : fallback;
+            string ReadAnyStr(string fallback, params string[] props)
+            {
+                foreach (var prop in props)
+                {
+                    if (TryGetPropertyIgnoreCase(root, prop, out var el) && el.ValueKind == JsonValueKind.String)
+                    {
+                        var val = (el.GetString() ?? string.Empty).Trim();
+                        if (!string.IsNullOrWhiteSpace(val)) return val;
+                    }
+                }
+                return fallback;
+            }
 
-            var title = ReadStr("title", project.Metadata.Title);
-            var subtitle = ReadStr("subtitle", project.Metadata.Subtitle);
-            var first = ReadStr("authorFirstName", project.Metadata.AuthorFirstName);
-            var last = ReadStr("authorLastName", project.Metadata.AuthorLastName);
+            var title = ReadAnyStr(fallbackTitle, "title", "bookTitle", "book_title");
+            if (ManuscriptAnalyzerService.IsPlaceholderTitle(title) && !string.IsNullOrWhiteSpace(fallbackTitle))
+            {
+                title = fallbackTitle;
+            }
+            var subtitle = ReadAnyStr(fallbackSub, "subtitle", "subTitle", "sub_title");
+            var first = ReadAnyStr(string.Empty, "authorFirstName", "author_first_name", "firstName");
+            var last = ReadAnyStr(string.Empty, "authorLastName", "author_last_name", "lastName");
+
+            if (string.IsNullOrWhiteSpace(first) && string.IsNullOrWhiteSpace(last))
+            {
+                var fullAuthor = ReadAnyStr(string.Empty, "author", "authorName", "author_name");
+                if (!string.IsNullOrWhiteSpace(fullAuthor))
+                {
+                    (first, last) = ManuscriptAnalyzerService.SplitAuthorName(fullAuthor);
+                }
+            }
+            if (string.IsNullOrWhiteSpace(first)) first = fallbackFirst;
+            if (string.IsNullOrWhiteSpace(last)) last = fallbackLast;
 
             var blurbs = new List<BlurbOption>();
-            if (root.TryGetProperty("blurbOptions", out var blurbArr) && blurbArr.ValueKind == JsonValueKind.Array)
+            if (TryGetPropertyIgnoreCase(root, "blurbOptions", out var blurbArr) && blurbArr.ValueKind == JsonValueKind.Array
+                || TryGetPropertyIgnoreCase(root, "blurbs", out blurbArr) && blurbArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in blurbArr.EnumerateArray())
                 {
-                    var style = item.TryGetProperty("style", out var sEl) ? sEl.GetString() ?? "option" : "option";
-                    var label = item.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? "Suggested Blurb" : "Suggested Blurb";
-                    var html = item.TryGetProperty("blurbHtml", out var hEl)
-                        ? hEl.GetString() ?? string.Empty
-                        : (item.TryGetProperty("html", out var h2) ? h2.GetString() ?? string.Empty : string.Empty);
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var rawStr = (item.GetString() ?? string.Empty).Trim();
+                        if (!string.IsNullOrWhiteSpace(rawStr))
+                        {
+                            var wrapped = rawStr.StartsWith('<') ? rawStr : $"<p>{System.Net.WebUtility.HtmlEncode(rawStr)}</p>";
+                            blurbs.Add(new BlurbOption($"opt-{blurbs.Count + 1}", $"AI Blurb Option {blurbs.Count + 1}", wrapped));
+                        }
+                        continue;
+                    }
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var style = TryGetPropertyIgnoreCase(item, "style", out var sEl) ? sEl.GetString() ?? "option" : "option";
+                    var label = TryGetPropertyIgnoreCase(item, "label", out var lEl) ? lEl.GetString() ?? "Suggested Blurb" : "Suggested Blurb";
+                    string html = string.Empty;
+                    foreach (var k in new[] { "blurbHtml", "blurb_html", "html", "blurb", "text", "description" })
+                    {
+                        if (TryGetPropertyIgnoreCase(item, k, out var hEl) && hEl.ValueKind == JsonValueKind.String)
+                        {
+                            html = (hEl.GetString() ?? string.Empty).Trim();
+                            if (!string.IsNullOrWhiteSpace(html)) break;
+                        }
+                    }
                     if (!string.IsNullOrWhiteSpace(html))
                     {
-                        blurbs.Add(new BlurbOption(style, label, html.Trim()));
+                        if (!html.StartsWith('<')) html = $"<p>{System.Net.WebUtility.HtmlEncode(html)}</p>";
+                        blurbs.Add(new BlurbOption(style, label, html));
                     }
+                }
+            }
+            else
+            {
+                var singleBlurb = ReadAnyStr(string.Empty, "descriptionHtml", "description", "blurb", "bookDescription");
+                if (!string.IsNullOrWhiteSpace(singleBlurb))
+                {
+                    var wrapped = singleBlurb.StartsWith('<') ? singleBlurb : $"<p>{System.Net.WebUtility.HtmlEncode(singleBlurb)}</p>";
+                    blurbs.Add(new BlurbOption("ai", "AI Suggested Blurb", wrapped));
                 }
             }
             if (blurbs.Count == 0) blurbs.AddRange(localFallback.BlurbOptions);
 
-            var keywords = ReadStringArray(root, "keywords", 7);
+            var keywords = ReadFlexibleStringList(root, 7, "keywords", "tags", "kdpKeywords");
             if (keywords.Count == 0) keywords.AddRange(localFallback.SuggestedKeywords);
 
-            var categories = ReadStringArray(root, "categories", 3);
+            var categories = ReadFlexibleStringList(root, 3, "categories", "genres", "bisacCategories");
+            if (categories.Count == 0) categories.AddRange(fallbackCategories);
 
             var bible = new List<StoryBibleEntry>();
-            if (root.TryGetProperty("storyBible", out var sbArr) && sbArr.ValueKind == JsonValueKind.Array)
+            if (TryGetPropertyIgnoreCase(root, "storyBible", out var sbArr) && sbArr.ValueKind == JsonValueKind.Array
+                || TryGetPropertyIgnoreCase(root, "characters", out sbArr) && sbArr.ValueKind == JsonValueKind.Array
+                || TryGetPropertyIgnoreCase(root, "cast", out sbArr) && sbArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in sbArr.EnumerateArray())
                 {
-                    var name = item.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "").Trim() : "";
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var name = TryGetPropertyIgnoreCase(item, "name", out var nEl) ? (nEl.GetString() ?? "").Trim() : "";
                     if (string.IsNullOrWhiteSpace(name)) continue;
                     bible.Add(new StoryBibleEntry
                     {
                         Id = Guid.NewGuid().ToString(),
-                        Kind = item.TryGetProperty("kind", out var kEl) ? (kEl.GetString() ?? "Character").Trim() : "Character",
+                        Kind = TryGetPropertyIgnoreCase(item, "kind", out var kEl) ? (kEl.GetString() ?? "Character").Trim() : "Character",
                         Name = name,
-                        Role = item.TryGetProperty("role", out var rEl) ? (rEl.GetString() ?? "").Trim() : "",
-                        Disposition = item.TryGetProperty("disposition", out var dEl) ? (dEl.GetString() ?? "").Trim() : "",
-                        Notes = item.TryGetProperty("notes", out var noEl) ? (noEl.GetString() ?? "").Trim() : ""
+                        Role = TryGetPropertyIgnoreCase(item, "role", out var rEl) ? (rEl.GetString() ?? "").Trim() : "",
+                        Disposition = TryGetPropertyIgnoreCase(item, "disposition", out var dEl) ? (dEl.GetString() ?? "").Trim() : "",
+                        Notes = TryGetPropertyIgnoreCase(item, "notes", out var noEl) ? (noEl.GetString() ?? "").Trim() : ""
                     });
                 }
             }
+            if (bible.Count == 0) bible.AddRange(BuildFallbackBibleEntries(localFallback));
 
             return new GeminiAutofillProposal(
                 Succeeded: true,
                 CapturedFromGemini: true,
-                Message: $"Captured Gemini suggestions ({blurbs.Count} blurb options, {keywords.Count} keywords, {categories.Count} categories, {bible.Count} Cast & Continuity entries). Pick, edit & apply below.",
+                Message: $"Captured AI suggestions ({blurbs.Count} blurb options, {keywords.Count} keywords, {categories.Count} categories, {bible.Count} Cast & Continuity entries) and applied to your book details.",
                 SuggestedTitle: title,
                 SuggestedSubtitle: subtitle,
                 SuggestedAuthorFirstName: first,
@@ -465,30 +544,143 @@ MANUSCRIPT EXCERPTS:
         }
         catch
         {
-            return BuildFallbackProposal(
-                project,
-                localFallback,
-                "Captured Gemini response but JSON was partial — loaded local suggestions + raw Gemini reply for review.",
-                rawResponse);
+            return ParseUnstructuredReply(rawResponse, fallbackTitle, fallbackSub, fallbackFirst, fallbackLast, fallbackCategories, localFallback);
         }
     }
 
-    private static List<string> ReadStringArray(JsonElement root, string prop, int max)
+    private static GeminiAutofillProposal ParseUnstructuredReply(
+        string rawResponse,
+        string fallbackTitle,
+        string fallbackSub,
+        string fallbackFirst,
+        string fallbackLast,
+        List<string> fallbackCategories,
+        ManuscriptAnalysisResult localFallback)
     {
-        var list = new List<string>();
-        if (root.TryGetProperty(prop, out var arr) && arr.ValueKind == JsonValueKind.Array)
+        var title = fallbackTitle;
+        var subtitle = fallbackSub;
+        var first = fallbackFirst;
+        var last = fallbackLast;
+        var keywords = new List<string>();
+        var categories = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(rawResponse))
         {
-            foreach (var el in arr.EnumerateArray())
+            var tMatch = Regex.Match(rawResponse, @"(?:^|\n)\s*\*?\*?Title\*?\*?\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (tMatch.Success) title = tMatch.Groups[1].Value.Trim('*', '"', ' ', '\r');
+
+            var sMatch = Regex.Match(rawResponse, @"(?:^|\n)\s*\*?\*?Subtitle\*?\*?\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (sMatch.Success) subtitle = sMatch.Groups[1].Value.Trim('*', '"', ' ', '\r');
+
+            var aMatch = Regex.Match(rawResponse, @"(?:^|\n)\s*\*?\*?Author\*?\*?\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (aMatch.Success)
             {
-                if (el.ValueKind == JsonValueKind.String)
-                {
-                    var val = (el.GetString() ?? string.Empty).Trim();
-                    if (!string.IsNullOrWhiteSpace(val)) list.Add(val);
-                }
-                if (list.Count >= max) break;
+                var (f, l) = ManuscriptAnalyzerService.SplitAuthorName(aMatch.Groups[1].Value.Trim('*', '"', ' ', '\r'));
+                if (!string.IsNullOrWhiteSpace(f)) first = f;
+                if (!string.IsNullOrWhiteSpace(l)) last = l;
+            }
+
+            var kMatch = Regex.Match(rawResponse, @"(?:^|\n)\s*\*?\*?Keywords\*?\*?\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (kMatch.Success)
+            {
+                keywords.AddRange(kMatch.Groups[1].Value
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(k => k.Trim('*', '"', ' ', '\r'))
+                    .Where(k => k.Length >= 2)
+                    .Take(7));
+            }
+
+            var cMatch = Regex.Match(rawResponse, @"(?:^|\n)\s*\*?\*?Categories\*?\*?\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (cMatch.Success)
+            {
+                categories.AddRange(cMatch.Groups[1].Value
+                    .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries)
+                    .Select(c => c.Trim('*', '"', ' ', '\r'))
+                    .Where(c => c.Length >= 3)
+                    .Take(3));
             }
         }
+
+        if (keywords.Count == 0) keywords.AddRange(localFallback.SuggestedKeywords);
+        if (categories.Count == 0) categories.AddRange(fallbackCategories);
+
+        return new GeminiAutofillProposal(
+            Succeeded: true,
+            CapturedFromGemini: !string.IsNullOrWhiteSpace(rawResponse),
+            Message: "Captured AI reply (unstructured text) and merged with local manuscript extraction — review or tweak any field below.",
+            SuggestedTitle: title,
+            SuggestedSubtitle: subtitle,
+            SuggestedAuthorFirstName: first,
+            SuggestedAuthorLastName: last,
+            BlurbOptions: localFallback.BlurbOptions,
+            SuggestedKeywords: keywords,
+            SuggestedCategories: categories,
+            StoryBibleEntries: BuildFallbackBibleEntries(localFallback),
+            RawResponse: rawResponse);
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.ValueKind == JsonValueKind.Object)
+        {
+            if (obj.TryGetProperty(name, out value)) return true;
+            foreach (var p in obj.EnumerateObject())
+            {
+                if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = p.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static List<string> ReadFlexibleStringList(JsonElement root, int max, params string[] propNames)
+    {
+        var list = new List<string>();
+        foreach (var prop in propNames)
+        {
+            if (!TryGetPropertyIgnoreCase(root, prop, out var el)) continue;
+            if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var val = (item.GetString() ?? string.Empty).Trim();
+                        if (!string.IsNullOrWhiteSpace(val)) list.Add(val);
+                    }
+                    if (list.Count >= max) return list;
+                }
+            }
+            else if (el.ValueKind == JsonValueKind.String)
+            {
+                var raw = (el.GetString() ?? string.Empty).Trim();
+                var parts = raw.Split([',', '\n', ';'], StringSplitOptions.RemoveEmptyEntries);
+                foreach (var part in parts)
+                {
+                    var val = part.Trim();
+                    if (!string.IsNullOrWhiteSpace(val)) list.Add(val);
+                    if (list.Count >= max) return list;
+                }
+            }
+            if (list.Count > 0) return list;
+        }
         return list;
+    }
+
+    private static string SanitizeCapturedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return string.Empty;
+        var s = json.Trim()
+            .Replace('\u201C', '"')
+            .Replace('\u201D', '"')
+            .Replace("\r\n", "\n");
+        // Strip accidental trailing commas before } or ]
+        s = Regex.Replace(s, @",\s*([}\]])", "$1");
+        return s;
     }
 
     private static string ExtractJsonObject(string raw)
@@ -499,13 +691,31 @@ MANUSCRIPT EXCERPTS:
         {
             return fenced.Groups[1].Value.Trim();
         }
+        // Brace-depth balanced scan so trailing commentary with braces doesn't corrupt extraction
         var firstBrace = raw.IndexOf('{');
-        var lastBrace = raw.LastIndexOf('}');
-        if (firstBrace >= 0 && lastBrace > firstBrace)
+        if (firstBrace < 0) return string.Empty;
+        var depth = 0;
+        var inString = false;
+        var escape = false;
+        for (var i = firstBrace; i < raw.Length; i++)
         {
-            return raw[firstBrace..(lastBrace + 1)].Trim();
+            var c = raw[i];
+            if (escape) { escape = false; continue; }
+            if (c == '\\' && inString) { escape = true; continue; }
+            if (c == '"') { inString = !inString; continue; }
+            if (inString) continue;
+            if (c == '{') depth++;
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return raw[firstBrace..(i + 1)].Trim();
+                }
+            }
         }
-        return string.Empty;
+        var lastBrace = raw.LastIndexOf('}');
+        return lastBrace > firstBrace ? raw[firstBrace..(lastBrace + 1)].Trim() : string.Empty;
     }
 
     private static GeminiAutofillProposal BuildFallbackProposal(
@@ -517,13 +727,23 @@ MANUSCRIPT EXCERPTS:
             Succeeded: true,
             CapturedFromGemini: false,
             Message: message,
-            SuggestedTitle: project.Metadata.Title,
-            SuggestedSubtitle: project.Metadata.Subtitle,
-            SuggestedAuthorFirstName: project.Metadata.AuthorFirstName,
-            SuggestedAuthorLastName: project.Metadata.AuthorLastName,
+            SuggestedTitle: !ManuscriptAnalyzerService.IsPlaceholderTitle(project.Metadata.Title)
+                ? project.Metadata.Title
+                : local.SuggestedTitle,
+            SuggestedSubtitle: !string.IsNullOrWhiteSpace(project.Metadata.Subtitle)
+                ? project.Metadata.Subtitle
+                : local.SuggestedSubtitle,
+            SuggestedAuthorFirstName: !string.IsNullOrWhiteSpace(project.Metadata.AuthorFirstName)
+                ? project.Metadata.AuthorFirstName
+                : local.SuggestedAuthorFirstName,
+            SuggestedAuthorLastName: !string.IsNullOrWhiteSpace(project.Metadata.AuthorLastName)
+                ? project.Metadata.AuthorLastName
+                : local.SuggestedAuthorLastName,
             BlurbOptions: local.BlurbOptions,
             SuggestedKeywords: local.SuggestedKeywords,
-            SuggestedCategories: project.Metadata.Categories,
+            SuggestedCategories: project.Metadata.Categories is { Count: > 0 }
+                ? project.Metadata.Categories
+                : (local.SuggestedCategories?.ToList() ?? []),
             StoryBibleEntries: BuildFallbackBibleEntries(local),
             RawResponse: raw);
 

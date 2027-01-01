@@ -54,7 +54,13 @@ public sealed record ManuscriptAnalysisResult(
     string ExplicitContentReason = "No sexually explicit adult content detected.",
     PricingSuggestion? SuggestedPricing = null,
     AiDisclosureSuggestion? SuggestedAiDisclosure = null,
-    DeterministicPreFlightReport? PreFlight = null);
+    DeterministicPreFlightReport? PreFlight = null,
+    string SuggestedTitle = "",
+    string SuggestedSubtitle = "",
+    string SuggestedAuthorFirstName = "",
+    string SuggestedAuthorLastName = "",
+    IReadOnlyList<string>? SuggestedCategories = null,
+    IReadOnlyList<string>? UnresolvedFields = null);
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -77,21 +83,52 @@ public static partial class ManuscriptAnalyzerService
         "through", "still", "where", "before", "under", "around", "again", "never", "every"
     };
 
-    public static ManuscriptAnalysisResult Analyze(string? content, BookProject? project = null)
+    public static ManuscriptAnalysisResult Analyze(
+        string? content,
+        BookProject? project = null,
+        string? docTitle = null,
+        string? docAuthor = null,
+        string? sourceFileName = null)
     {
         var text = (content ?? string.Empty).Replace("\r\n", "\n").Trim();
         var wordCount = ManuscriptService.CountWords(text);
         var readingMinutes = wordCount == 0 ? 0 : Math.Max(1, (int)Math.Ceiling(wordCount / 225.0));
 
         var sections = DetectSections(text);
+        var (suggestedTitle, suggestedSubtitle, suggestedAuthorFirst, suggestedAuthorLast) =
+            ExtractLocalMetadata(text, project, docTitle, docAuthor, sourceFileName);
+
+        // Temporarily project suggested title into blurb generation when current title is blank/placeholder
+        var blurbProject = project;
+        if (!string.IsNullOrWhiteSpace(suggestedTitle) && IsPlaceholderTitle(project?.Metadata?.Title))
+        {
+            blurbProject = new BookProject
+            {
+                Format = project?.Format ?? "paperback",
+                Metadata = new BookMetadata { Title = suggestedTitle }
+            };
+        }
+
         var keywords = ExtractSuggestedKeywords(text, project);
         var candidateNames = ExtractCandidateProperNouns(text);
         var continuityEntries = BuildContinuityEntries(text, candidateNames);
-        var blurbOptions = BuildBlurbOptions(text, project, candidateNames);
+        var blurbOptions = BuildBlurbOptions(text, blurbProject, candidateNames);
+        var suggestedCategories = InferLocalCategories(text, keywords);
         var (explicitDetected, explicitReason) = DetectExplicitContent(text);
         var pricingSuggestion = SuggestPricing(wordCount, project?.Format);
         var aiSuggestion = SuggestAiDisclosure(project);
         var preFlight = RunDeterministicPreFlight(text, sections, project?.CraftPreferences);
+
+        var unresolved = new List<string>();
+        if (string.IsNullOrWhiteSpace(suggestedTitle) && IsPlaceholderTitle(project?.Metadata?.Title))
+            unresolved.Add("Title");
+        if (string.IsNullOrWhiteSpace(suggestedAuthorFirst) && string.IsNullOrWhiteSpace(suggestedAuthorLast) &&
+            string.IsNullOrWhiteSpace(project?.Metadata?.AuthorFirstName) && string.IsNullOrWhiteSpace(project?.Metadata?.AuthorLastName))
+            unresolved.Add("Author Name");
+        if (string.IsNullOrWhiteSpace(suggestedSubtitle) && string.IsNullOrWhiteSpace(project?.Metadata?.Subtitle))
+            unresolved.Add("Subtitle");
+        if (sections.Count == 0 && wordCount > 0)
+            unresolved.Add("Chapters");
 
         return new ManuscriptAnalysisResult(
             WordCount: wordCount,
@@ -105,7 +142,201 @@ public static partial class ManuscriptAnalyzerService
             ExplicitContentReason: explicitReason,
             SuggestedPricing: pricingSuggestion,
             SuggestedAiDisclosure: aiSuggestion,
-            PreFlight: preFlight);
+            PreFlight: preFlight,
+            SuggestedTitle: suggestedTitle,
+            SuggestedSubtitle: suggestedSubtitle,
+            SuggestedAuthorFirstName: suggestedAuthorFirst,
+            SuggestedAuthorLastName: suggestedAuthorLast,
+            SuggestedCategories: suggestedCategories,
+            UnresolvedFields: unresolved);
+    }
+
+    public static bool IsPlaceholderTitle(string? title)
+    {
+        var t = (title ?? string.Empty).Trim();
+        return t.Length == 0
+            || t.Equals("Untitled Book Draft", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Untitled", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("New Book", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (string Title, string Subtitle, string AuthorFirst, string AuthorLast) ExtractLocalMetadata(
+        string text,
+        BookProject? project,
+        string? docTitle,
+        string? docAuthor,
+        string? sourceFileName)
+    {
+        var title = string.Empty;
+        var subtitle = string.Empty;
+        var authorFirst = string.Empty;
+        var authorLast = string.Empty;
+
+        var openingLines = text
+            .Split('\n')
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0)
+            .Take(22)
+            .ToList();
+
+        // 1. Author extraction from explicit opening "by First Last" / "Author: ..." / "Copyright © 202x First Last"
+        foreach (var line in openingLines)
+        {
+            var byMatch = AuthorByLineRx().Match(line);
+            if (byMatch.Success)
+            {
+                (authorFirst, authorLast) = SplitAuthorName(byMatch.Groups[1].Value);
+                if (!string.IsNullOrWhiteSpace(authorLast)) break;
+            }
+            var copyMatch = CopyrightAuthorRx().Match(line);
+            if (copyMatch.Success)
+            {
+                (authorFirst, authorLast) = SplitAuthorName(copyMatch.Groups[1].Value);
+                if (!string.IsNullOrWhiteSpace(authorLast)) break;
+            }
+        }
+
+        // Fallback to embedded Word OLE / DOCX Author property (ignore generic machine usernames like "User", "Admin", "Owner")
+        if (string.IsNullOrWhiteSpace(authorFirst) && string.IsNullOrWhiteSpace(authorLast) && !string.IsNullOrWhiteSpace(docAuthor))
+        {
+            var cleanedDocAuthor = docAuthor.Trim();
+            if (!GenericAuthorNoiseRx().IsMatch(cleanedDocAuthor))
+            {
+                (authorFirst, authorLast) = SplitAuthorName(cleanedDocAuthor);
+            }
+        }
+
+        // 2. Title & Subtitle extraction: prefer opening title-page lines before Chapter 1 / "by ..."
+        var preChapterLines = new List<string>();
+        foreach (var line in openingLines.Take(8))
+        {
+            if (SectionHeadingRegex().IsMatch(line) || AuthorByLineRx().IsMatch(line) || CopyrightAuthorRx().IsMatch(line))
+                break;
+            if (line.Length is >= 2 and <= 95 && !line.EndsWith('.') && !line.StartsWith('"') && !line.StartsWith('“'))
+            {
+                preChapterLines.Add(line);
+            }
+            else if (preChapterLines.Count > 0)
+            {
+                break;
+            }
+        }
+
+        if (preChapterLines.Count > 0)
+        {
+            title = preChapterLines[0].Trim('#', '*', ' ');
+            if (preChapterLines.Count > 1 && preChapterLines[1].Length <= 85)
+            {
+                subtitle = preChapterLines[1].Trim('#', '*', ' ');
+            }
+        }
+
+        // Fallback to Word OLE / DOCX Document Title property
+        if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(docTitle))
+        {
+            var dt = docTitle.Trim();
+            if (dt.Length >= 2 && !dt.Equals("Document", StringComparison.OrdinalIgnoreCase) && !dt.StartsWith("Microsoft Word", StringComparison.OrdinalIgnoreCase))
+            {
+                title = dt;
+            }
+        }
+
+        // Fallback to cleaned source filename (e.g. "the_lantern_at_moors_edge_final.doc" -> "The Lantern At Moors Edge")
+        var fileHint = !string.IsNullOrWhiteSpace(sourceFileName)
+            ? sourceFileName
+            : (!string.IsNullOrWhiteSpace(project?.Assets?.ManuscriptPath) ? Path.GetFileName(project!.Assets.ManuscriptPath) : string.Empty);
+
+        if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(fileHint))
+        {
+            title = CleanFileNameToBookTitle(fileHint);
+        }
+
+        // Split "Title: Subtitle" cleanly if subtitle is still blank
+        if (string.IsNullOrWhiteSpace(subtitle) && title.Contains(": ", StringComparison.Ordinal))
+        {
+            var colonIdx = title.IndexOf(": ", StringComparison.Ordinal);
+            if (colonIdx >= 3 && colonIdx < title.Length - 4)
+            {
+                subtitle = title[(colonIdx + 2)..].Trim();
+                title = title[..colonIdx].Trim();
+            }
+        }
+
+        return (title, subtitle, authorFirst, authorLast);
+    }
+
+    public static (string First, string Last) SplitAuthorName(string raw)
+    {
+        var cleaned = Regex.Replace((raw ?? string.Empty).Trim(), @"\s+", " ").Trim(',', '.', ';', ':');
+        if (string.IsNullOrWhiteSpace(cleaned)) return (string.Empty, string.Empty);
+        var parts = cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1) return (parts[0], string.Empty);
+        return (string.Join(" ", parts[..^1]), parts[^1]);
+    }
+
+    private static string CleanFileNameToBookTitle(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(stem)) return string.Empty;
+        // Never turn a raw GUID filename into a book title
+        if (Guid.TryParse(stem, out _)) return string.Empty;
+
+        stem = Regex.Replace(stem, @"[_\-]+", " ");
+        stem = Regex.Replace(stem, @"\b(final|draft|edited|revised|copy|v\d+|rev\d+|kdp|manuscript|ms)\b", " ", RegexOptions.IgnoreCase);
+        stem = Regex.Replace(stem, @"\s+", " ").Trim();
+        if (stem.Length < 2) return string.Empty;
+
+        var small = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with" };
+        var words = stem.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < words.Length; i++)
+        {
+            var w = words[i];
+            if (i > 0 && small.Contains(w))
+                words[i] = w.ToLowerInvariant();
+            else
+                words[i] = char.ToUpperInvariant(w[0]) + (w.Length > 1 ? w[1..].ToLowerInvariant() : string.Empty);
+        }
+        return string.Join(" ", words);
+    }
+
+    private static List<string> InferLocalCategories(string text, IReadOnlyList<string> keywords)
+    {
+        var sample = ((text.Length > 16000 ? text[..16000] : text) + " " + string.Join(" ", keywords)).ToLowerInvariant();
+        var scored = new List<(string Category, int Score)>();
+
+        void Score(string cat, params string[] terms)
+        {
+            var hits = 0;
+            foreach (var term in terms)
+            {
+                if (Regex.IsMatch(sample, $@"\b{Regex.Escape(term)}\b")) hits++;
+            }
+            if (hits >= 2) scored.Add((cat, hits));
+        }
+
+        Score("Fiction > Mystery & Detective > Cozy", "detective", "inspector", "clue", "murder", "suspect", "village", "harbour", "cottage", "secret", "alibi");
+        Score("Fiction > Mystery & Detective > General", "detective", "murder", "investigation", "police", "crime", "witness", "forensic", "killer");
+        Score("Fiction > Romance > Contemporary", "kissed", "heartbeat", "romance", "wedding", "darling", "beloved", "embrace", "love");
+        Score("Fiction > Historical > General", "century", "carriage", "war", "regiment", "victorian", "king", "queen", "empire", "parlour");
+        Score("Fiction > Fantasy > General", "magic", "sword", "kingdom", "dragon", "spell", "wizard", "elf", "prophecy", "throne");
+        Score("Fiction > Science Fiction > General", "starship", "orbit", "android", "cyber", "planet", "laser", "station", "galaxy", "protocol");
+        Score("Fiction > Thrillers > Suspense", "ransom", "agent", "ambush", "conspiracy", "escape", "target", "vault", "assassin", "hostage");
+        Score("Biography & Autobiography > Personal Memoirs", "childhood", "remembered", "growing up", "memoir", "family", "mother", "father", "school", "memories");
+        Score("Juvenile Fiction > Bedtime & Dreams", "bedtime", "bunny", "teddy", "sleepy", "giggled", "meadow", "adventure", "magical");
+        Score("Fiction > Literary", "memory", "autumn", "silence", "window", "solitude", "letter", "seasons", "afternoon");
+
+        var top = scored
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Category)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(3)
+            .ToList();
+
+        if (top.Count == 0 && !string.IsNullOrWhiteSpace(text))
+        {
+            top.Add("Fiction > General");
+        }
+        return top;
     }
 
     /// <summary>
@@ -482,15 +713,53 @@ public static partial class ManuscriptAnalyzerService
         var starts = new List<(string Heading, int Start)>();
         if (string.IsNullOrWhiteSpace(text)) return [];
 
+        var lines = text.Split('\n');
         var offset = 0;
-        foreach (var rawLine in text.Split('\n'))
+        for (var idx = 0; idx < lines.Length; idx++)
         {
+            var rawLine = lines[idx];
             var trimmed = rawLine.Trim();
-            if (trimmed.Length is >= 3 and <= 110 && SectionHeadingRegex().IsMatch(trimmed))
+            var prevBlank = idx == 0 || string.IsNullOrWhiteSpace(lines[idx - 1]);
+            var nextBlank = idx + 1 >= lines.Length || string.IsNullOrWhiteSpace(lines[idx + 1]);
+
+            var isHeading = trimmed.Length is >= 2 and <= 110 && SectionHeadingRegex().IsMatch(trimmed);
+            // Also catch standalone Roman numerals ("I", "II", "III") or numbered chapter headers ("1. The Harbour") surrounded by blank lines
+            if (!isHeading && prevBlank && nextBlank && trimmed.Length is >= 1 and <= 80)
+            {
+                if (StandaloneRomanOrNumberedHeadingRx().IsMatch(trimmed))
+                {
+                    isHeading = true;
+                }
+            }
+
+            if (isHeading && !trimmed.Equals("[PAGE BREAK]", StringComparison.OrdinalIgnoreCase))
             {
                 starts.Add((trimmed, offset));
             }
             offset += rawLine.Length + 1;
+        }
+
+        // If no standard headings were found, check for standalone sequential numeric headings ("1", "2", "3")
+        if (starts.Count == 0)
+        {
+            var numStarts = new List<(string Heading, int Start, int Num)>();
+            var pos = 0;
+            for (var idx = 0; idx < lines.Length; idx++)
+            {
+                var rawLine = lines[idx];
+                var trimmed = rawLine.Trim();
+                var prevBlank = idx == 0 || string.IsNullOrWhiteSpace(lines[idx - 1]);
+                var nextBlank = idx + 1 >= lines.Length || string.IsNullOrWhiteSpace(lines[idx + 1]);
+                if (prevBlank && nextBlank && int.TryParse(trimmed, out var num) && num is >= 1 and <= 150)
+                {
+                    numStarts.Add(($"Chapter {num}", pos, num));
+                }
+                pos += rawLine.Length + 1;
+            }
+            if (numStarts.Count >= 2 && numStarts[0].Num == 1)
+            {
+                starts.AddRange(numStarts.Select(n => (n.Heading, n.Start)));
+            }
         }
 
         var results = new List<DetectedSection>(starts.Count);
@@ -644,8 +913,20 @@ public static partial class ManuscriptAnalyzerService
         ];
     }
 
-    [GeneratedRegex(@"^(?:chapter\s+(?:\d+|[ivxlcdm]+|\w+)|prologue|epilogue|part\s+(?:\d+|[ivxlcdm]+|\w+)|section\s+\w+|acknowledg\w*|author'?s\s+note|dedication|about\s+the\s+author|[IVXLCDM]{1,5}\.\s+\S|\[PAGE BREAK\])\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:chapter\s+(?:\d+|[ivxlcdm]+|\w+)|prologue|epilogue|foreword|introduction|afterword|part\s+(?:\d+|[ivxlcdm]+|\w+)|section\s+\w+|acknowledg\w*|author'?s\s+note|dedication|about\s+the\s+author|[IVXLCDM]{1,5}\.\s+\S|\[PAGE BREAK\])\b", RegexOptions.IgnoreCase)]
     private static partial Regex SectionHeadingRegex();
+
+    [GeneratedRegex(@"^(?:[IVXLCDM]{1,6}|\d{1,3}\.\s+[A-Z][^\n]{2,70})$")]
+    private static partial Regex StandaloneRomanOrNumberedHeadingRx();
+
+    [GeneratedRegex(@"^(?:written\s+by|by|author\s*:)\s+([A-Z][a-zA-Z'\.\-]+(?:\s+[A-Z][a-zA-Z'\.\-]+){0,3})\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex AuthorByLineRx();
+
+    [GeneratedRegex(@"^copyright\s*(?:©|\(c\))?\s*\d{4}\s+(?:by\s+)?([A-Z][a-zA-Z'\.\-]+(?:\s+[A-Z][a-zA-Z'\.\-]+){1,3})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex CopyrightAuthorRx();
+
+    [GeneratedRegex(@"^(?:user|admin|administrator|owner|hp|dell|asus|lenovo|acer|microsoft|windows|author|pc|laptop)$", RegexOptions.IgnoreCase)]
+    private static partial Regex GenericAuthorNoiseRx();
 
     [GeneratedRegex(@"^[""“‘']?\s*(?:No|Yes|Wait|Well|Because|But|And\s+then|Sure|Fine|Right)\s*[,\.!\?]", RegexOptions.IgnoreCase)]
     private static partial Regex OrphanDialogueStartRx();
@@ -656,7 +937,7 @@ public static partial class ManuscriptAnalyzerService
     [GeneratedRegex(@"\b[a-zA-Z]{4,}\b")]
     private static partial Regex WordRegex();
 
-    [GeneratedRegex(@"(?<=[\s,;:\(\)])[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?")]
+    [GeneratedRegex(@"(?<=[ \t,;:\(\)])[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?")]
     private static partial Regex ProperNounRegex();
 
     [GeneratedRegex(@"\b(?:erotica|explicit\s+sex|pornograph|orgasm|genital|nsfw|bdsm|hentai)\b", RegexOptions.IgnoreCase)]

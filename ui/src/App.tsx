@@ -109,6 +109,17 @@ interface ManuscriptAnalysisResult {
   candidateNames: string[];
   suggestedContinuityEntries: StoryBibleEntry[];
   preFlight?: DeterministicPreFlightReport | null;
+  suggestedTitle?: string;
+  suggestedSubtitle?: string;
+  suggestedAuthorFirstName?: string;
+  suggestedAuthorLastName?: string;
+  suggestedCategories?: string[];
+  unresolvedFields?: string[];
+}
+
+function isPlaceholderBookTitle(title: string | undefined): boolean {
+  const t = (title || '').trim().toLowerCase();
+  return !t || t === 'untitled book draft' || t === 'untitled' || t === 'new book';
 }
 
 function normalizeHeadingMatch(text: string): string {
@@ -459,11 +470,17 @@ export default function App() {
   const [analysis, setAnalysis] = useState<ManuscriptAnalysisResult | null>(null);
   const [activeSectionIdx, setActiveSectionIdx] = useState<number | null>(null);
   const [autofillProposal, setAutofillProposal] = useState<GeminiAutofillProposal | null>(null);
+  const [editedProposalTitle, setEditedProposalTitle] = useState<string>('');
+  const [editedProposalAuthorFirst, setEditedProposalAuthorFirst] = useState<string>('');
+  const [editedProposalAuthorLast, setEditedProposalAuthorLast] = useState<string>('');
   const [editedProposalBlurb, setEditedProposalBlurb] = useState<string>('');
   const [editedProposalSubtitle, setEditedProposalSubtitle] = useState<string>('');
   const [editedProposalKeywords, setEditedProposalKeywords] = useState<string>('');
   const [editedProposalCategories, setEditedProposalCategories] = useState<string>('');
   const [selectedBibleIds, setSelectedBibleIds] = useState<Record<string, boolean>>({});
+  const [updatedFieldBadges, setUpdatedFieldBadges] = useState<Record<string, 'local' | 'ai'>>({});
+  const [lastScanSummary, setLastScanSummary] = useState<string>('');
+  const proposalCardRef = useRef<HTMLDivElement | null>(null);
   const [extStatus, setExtStatus] = useState<ExtensionStatus>({
     connected: false,
     extensionVersion: '',
@@ -731,6 +748,8 @@ export default function App() {
     setAnalysis(null);
     setActiveSectionIdx(null);
     setAutofillProposal(null);
+    setUpdatedFieldBadges({});
+    setLastScanSummary('');
     setCoverDims(null);
     void checkLocalFile(project.assets.manuscriptPath, setManuscriptInfo);
     void checkLocalFile(project.assets.coverPath, setCoverInfo);
@@ -1371,11 +1390,131 @@ export default function App() {
     }
   }
 
-  async function handleAutoFillWithGemini() {
-    if (!draft) return;
-    if (!manuscriptText.trim() && !draft.assets.manuscriptPath.trim()) {
+  async function applyResolvedFieldsToDraft(
+    baseDraft: BookProject,
+    incoming: {
+      title?: string;
+      subtitle?: string;
+      authorFirstName?: string;
+      authorLastName?: string;
+      blurbHtml?: string;
+      keywords?: string[];
+      categories?: string[];
+      storyBibleEntries?: StoryBibleEntry[];
+    },
+    source: 'local' | 'ai',
+    overwriteExisting = false
+  ): Promise<{ updatedDraft: BookProject; updatedFields: string[] }> {
+    const updatedFields: string[] = [];
+    const nextBadges: Record<string, 'local' | 'ai'> = { ...updatedFieldBadges };
+
+    let nextTitle = baseDraft.metadata.title;
+    if (
+      incoming.title?.trim() &&
+      (overwriteExisting || isPlaceholderBookTitle(baseDraft.metadata.title))
+    ) {
+      nextTitle = incoming.title.trim();
+      updatedFields.push('Title');
+      nextBadges.title = source;
+    }
+
+    let nextSubtitle = baseDraft.metadata.subtitle;
+    if (incoming.subtitle?.trim() && (overwriteExisting || !baseDraft.metadata.subtitle.trim())) {
+      nextSubtitle = incoming.subtitle.trim();
+      updatedFields.push('Subtitle');
+      nextBadges.subtitle = source;
+    }
+
+    let nextAuthorFirst = baseDraft.metadata.authorFirstName;
+    if (
+      incoming.authorFirstName?.trim() &&
+      (overwriteExisting || !baseDraft.metadata.authorFirstName.trim())
+    ) {
+      nextAuthorFirst = incoming.authorFirstName.trim();
+      updatedFields.push('Author First Name');
+      nextBadges.authorFirst = source;
+    }
+
+    let nextAuthorLast = baseDraft.metadata.authorLastName;
+    if (
+      incoming.authorLastName?.trim() &&
+      (overwriteExisting || !baseDraft.metadata.authorLastName.trim())
+    ) {
+      nextAuthorLast = incoming.authorLastName.trim();
+      updatedFields.push('Author Last Name');
+      nextBadges.authorLast = source;
+    }
+
+    let nextBlurb = baseDraft.metadata.descriptionHtml;
+    if (
+      incoming.blurbHtml?.trim() &&
+      (overwriteExisting || !baseDraft.metadata.descriptionHtml.trim())
+    ) {
+      nextBlurb = incoming.blurbHtml.trim();
+      updatedFields.push('Blurb');
+      nextBadges.blurb = source;
+    }
+
+    const incomingKw = (incoming.keywords || []).map((k) => k.trim()).filter(Boolean).slice(0, 7);
+    let nextKeywords = baseDraft.metadata.keywords ?? [];
+    if (incomingKw.length > 0 && (overwriteExisting || nextKeywords.length === 0)) {
+      nextKeywords = incomingKw;
+      updatedFields.push(`Keywords (${incomingKw.length})`);
+      nextBadges.keywords = source;
+    }
+
+    const incomingCats = (incoming.categories || []).map((c) => c.trim()).filter(Boolean).slice(0, 3);
+    let nextCategories = baseDraft.metadata.categories ?? [];
+    if (incomingCats.length > 0 && (overwriteExisting || nextCategories.length === 0)) {
+      nextCategories = incomingCats;
+      updatedFields.push(`Categories (${incomingCats.length})`);
+      nextBadges.categories = source;
+    }
+
+    const existingNames = new Set((baseDraft.storyBible ?? []).map((e) => e.name.toLowerCase()));
+    const newBible = (incoming.storyBibleEntries ?? []).filter(
+      (e) => e.name?.trim() && !existingNames.has(e.name.toLowerCase())
+    );
+    const mergedBible = [...(baseDraft.storyBible ?? []), ...newBible];
+    if (newBible.length > 0) {
+      updatedFields.push(`Cast & Continuity (+${newBible.length})`);
+    }
+
+    const updatedDraft: BookProject = {
+      ...baseDraft,
+      metadata: {
+        ...baseDraft.metadata,
+        title: nextTitle,
+        subtitle: nextSubtitle,
+        authorFirstName: nextAuthorFirst,
+        authorLastName: nextAuthorLast,
+        descriptionHtml: nextBlurb,
+        keywords: nextKeywords,
+        categories: nextCategories,
+      },
+      storyBible: mergedBible,
+    };
+
+    setDraft(updatedDraft);
+    setKeywordsText(nextKeywords.join(', '));
+    setCategoriesText(nextCategories.join('\n'));
+    setUpdatedFieldBadges(nextBadges);
+
+    await fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updatedDraft),
+    }).catch(() => {});
+
+    return { updatedDraft, updatedFields };
+  }
+
+  async function handleLocalScanAutofill(projectOverride?: BookProject | null, triggeredByAttach = false) {
+    const activeDraft = projectOverride ?? draft;
+    if (!activeDraft) return;
+    if (!manuscriptText.trim() && !activeDraft.assets.manuscriptPath.trim()) {
       setNotice({
-        text: 'Attach a manuscript (.pdf, .docx, .epub, .txt, etc.) or type text first so Gemini can read it and fill in the blanks.',
+        text: 'Attach a manuscript (.doc, .docx, .rtf, .pdf, .odt, .epub, .html, .md, or .txt) or type text in Tab 2 first.',
         isError: true,
       });
       return;
@@ -1383,7 +1522,107 @@ export default function App() {
 
     setBusy(true);
     setNotice({
-      text: 'Asking Gemini to read your manuscript and capture structured suggestions (blurb options, keywords, categories & Cast & Continuity)...',
+      text: 'Scanning manuscript locally offline (extracting chapters, title, author, blurb, keywords & cast)...',
+    });
+
+    try {
+      const res = await fetch('/api/manuscript/local-autofill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeDraft,
+          manuscriptText: triggeredByAttach ? '' : manuscriptText,
+          manuscriptHtml: triggeredByAttach ? '' : manuscriptHtml,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setNotice({
+          text: data.error || 'Could not scan manuscript locally.',
+          isError: true,
+        });
+        return;
+      }
+
+      const scannedText = data.manuscriptText || manuscriptText;
+      const scannedHtml = data.manuscriptHtml || manuscriptHtml;
+      setManuscriptText(scannedText);
+      setManuscriptHtml(scannedHtml);
+      lastSavedRef.current = {
+        projectId: activeDraft.projectId,
+        text: scannedText,
+        html: scannedHtml,
+      };
+      setAutoSaveState('saved');
+
+      const scanAnalysis: ManuscriptAnalysisResult = data.analysis;
+      setAnalysis(scanAnalysis);
+      setActiveSectionIdx((prev) =>
+        prev !== null && prev < scanAnalysis.sections.length ? prev : null
+      );
+
+      const { updatedFields } = await applyResolvedFieldsToDraft(
+        activeDraft,
+        {
+          title: data.suggestedTitle,
+          subtitle: data.suggestedSubtitle,
+          authorFirstName: data.suggestedAuthorFirstName,
+          authorLastName: data.suggestedAuthorLastName,
+          blurbHtml: data.blurbOptions?.[0]?.blurbHtml,
+          keywords: data.suggestedKeywords,
+          categories: data.suggestedCategories,
+          storyBibleEntries: data.storyBibleEntries,
+        },
+        'local',
+        false
+      );
+
+      await refreshAll();
+
+      const unresolved: string[] = Array.isArray(data.unresolvedFields) ? data.unresolvedFields : [];
+      const chapterCount = scanAnalysis.sections?.length ?? 0;
+      const populatedSummary =
+        updatedFields.length > 0
+          ? `Populated: ${updatedFields.join(', ')}.`
+          : 'All existing fields were already filled — chapters and audit updated.';
+      const unresolvedHint =
+        unresolved.length > 0
+          ? ` Still optional/unresolved: ${unresolved.join(', ')} (edit below or click "Enhance with AI Partner").`
+          : '';
+      const formatTag = data.format ? `.${data.format}` : 'manuscript';
+      const summary = `Local scan read ${formatTag} (${(data.wordCount ?? 0).toLocaleString()} words, ${chapterCount} chapter${chapterCount === 1 ? '' : 's'}). ${populatedSummary}${unresolvedHint}`;
+
+      setLastScanSummary(summary);
+      setLogs((prev) => [
+        {
+          timestampUtc: new Date().toISOString(),
+          stage: 'LocalScan',
+          message: summary,
+          isGuardEvent: false,
+        },
+        ...prev,
+      ]);
+      setNotice({ text: summary });
+    } catch {
+      setNotice({ text: 'Could not reach local manuscript scanner.', isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAutoFillWithGemini() {
+    if (!draft) return;
+    if (!manuscriptText.trim() && !draft.assets.manuscriptPath.trim()) {
+      setNotice({
+        text: 'Attach a manuscript (.doc, .docx, .pdf, .rtf, .txt, etc.) or type text first so your AI Partner can read it.',
+        isError: true,
+      });
+      return;
+    }
+
+    setBusy(true);
+    setNotice({
+      text: 'Sending manuscript excerpts to your logged-in Chrome AI Partner (Gemini / ChatGPT / Claude) to enhance blurb, categories & unresolved fields...',
     });
     try {
       const res = await fetch('/api/gemini/autofill-from-manuscript', {
@@ -1392,9 +1631,38 @@ export default function App() {
         body: JSON.stringify({ project: draft, manuscriptText }),
       });
       const proposal: GeminiAutofillProposal = await res.json();
+      if (!res.ok || !proposal.succeeded) {
+        setNotice({
+          text: proposal.message || 'AI Partner enhancement failed — check your attached file or Chrome connection.',
+          isError: true,
+        });
+        return;
+      }
+
+      // Immediately bind captured AI values into empty/placeholder UI boxes so form fields visibly update right away!
+      const sourceTag: 'ai' | 'local' = proposal.capturedFromGemini ? 'ai' : 'local';
+      const { updatedDraft, updatedFields } = await applyResolvedFieldsToDraft(
+        draft,
+        {
+          title: proposal.suggestedTitle,
+          subtitle: proposal.suggestedSubtitle,
+          authorFirstName: proposal.suggestedAuthorFirstName,
+          authorLastName: proposal.suggestedAuthorLastName,
+          blurbHtml: proposal.blurbOptions?.[0]?.blurbHtml,
+          keywords: proposal.suggestedKeywords,
+          categories: proposal.suggestedCategories,
+          storyBibleEntries: proposal.storyBibleEntries,
+        },
+        sourceTag,
+        false
+      );
+
       setAutofillProposal(proposal);
-      setEditedProposalBlurb(proposal.blurbOptions?.[0]?.blurbHtml || draft.metadata.descriptionHtml || '');
-      setEditedProposalSubtitle(proposal.suggestedSubtitle || draft.metadata.subtitle || '');
+      setEditedProposalTitle(proposal.suggestedTitle || updatedDraft.metadata.title || '');
+      setEditedProposalSubtitle(proposal.suggestedSubtitle || updatedDraft.metadata.subtitle || '');
+      setEditedProposalAuthorFirst(proposal.suggestedAuthorFirstName || updatedDraft.metadata.authorFirstName || '');
+      setEditedProposalAuthorLast(proposal.suggestedAuthorLastName || updatedDraft.metadata.authorLastName || '');
+      setEditedProposalBlurb(proposal.blurbOptions?.[0]?.blurbHtml || updatedDraft.metadata.descriptionHtml || '');
       setEditedProposalKeywords((proposal.suggestedKeywords || []).join(', '));
       setEditedProposalCategories((proposal.suggestedCategories || []).join('\n'));
       const initialChecks: Record<string, boolean> = {};
@@ -1403,18 +1671,31 @@ export default function App() {
       }
       setSelectedBibleIds(initialChecks);
 
+      await refreshAll();
+
+      const appliedNote =
+        updatedFields.length > 0
+          ? ` Immediately populated: ${updatedFields.join(', ')}. Pick another blurb style or tweak any value below.`
+          : ' Review or replace your existing fields using the AI options panel below.';
+      const msg = `${proposal.message}${appliedNote}`;
+      setLastScanSummary(msg);
+
       setLogs((prev) => [
         {
           timestampUtc: new Date().toISOString(),
-          stage: proposal.capturedFromGemini ? 'GeminiCapture' : 'LocalFallback',
-          message: proposal.message,
+          stage: proposal.capturedFromGemini ? 'AiPartnerCapture' : 'LocalFallback',
+          message: msg,
           isGuardEvent: false,
         },
         ...prev,
       ]);
-      setNotice({ text: proposal.message, isError: !proposal.succeeded });
+      setNotice({ text: msg, isError: !proposal.succeeded });
+
+      window.setTimeout(() => {
+        proposalCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
     } catch {
-      setNotice({ text: 'Could not reach Gemini Auto-Fill service.', isError: true });
+      setNotice({ text: 'Could not reach AI Partner enhancement service.', isError: true });
     } finally {
       setBusy(false);
     }
@@ -1426,25 +1707,15 @@ export default function App() {
     const chosenBible = (autofillProposal.storyBibleEntries || []).filter(
       (e) => selectedBibleIds[e.id] !== false
     );
-    const existingNames = new Set((draft.storyBible ?? []).map((e) => e.name.toLowerCase()));
-    const mergedBible = [
-      ...(draft.storyBible ?? []),
-      ...chosenBible.filter((e) => !existingNames.has(e.name.toLowerCase())),
-    ];
 
-    const updatedDraft: BookProject = {
-      ...draft,
-      metadata: {
-        ...draft.metadata,
-        title: draft.metadata.title.trim() ? draft.metadata.title : autofillProposal.suggestedTitle,
+    const { updatedFields } = await applyResolvedFieldsToDraft(
+      draft,
+      {
+        title: editedProposalTitle.trim(),
         subtitle: editedProposalSubtitle.trim(),
-        authorFirstName: draft.metadata.authorFirstName.trim()
-          ? draft.metadata.authorFirstName
-          : autofillProposal.suggestedAuthorFirstName,
-        authorLastName: draft.metadata.authorLastName.trim()
-          ? draft.metadata.authorLastName
-          : autofillProposal.suggestedAuthorLastName,
-        descriptionHtml: editedProposalBlurb.trim(),
+        authorFirstName: editedProposalAuthorFirst.trim(),
+        authorLastName: editedProposalAuthorLast.trim(),
+        blurbHtml: editedProposalBlurb.trim(),
         keywords: editedProposalKeywords
           .split(',')
           .map((k) => k.trim())
@@ -1455,23 +1726,16 @@ export default function App() {
           .map((c) => c.trim())
           .filter(Boolean)
           .slice(0, 3),
+        storyBibleEntries: chosenBible,
       },
-      storyBible: mergedBible,
-    };
+      autofillProposal.capturedFromGemini ? 'ai' : 'local',
+      true
+    );
 
-    setDraft(updatedDraft);
-    setKeywordsText(updatedDraft.metadata.keywords.join(', '));
-    setCategoriesText(updatedDraft.metadata.categories.join('\n'));
     setAutofillProposal(null);
-
-    await fetch(`/api/projects/${encodeURIComponent(updatedDraft.projectId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updatedDraft),
-    }).catch(() => {});
     await refreshAll();
     setNotice({
-      text: 'Applied your selected & edited Gemini suggestions to Details and Cast & Continuity — saved locally.',
+      text: `Updated and saved: ${updatedFields.join(', ') || 'book details'}.`,
     });
   }
 
@@ -1936,9 +2200,14 @@ export default function App() {
       const data = await res.json();
       if (!data.cancelled && data.path) {
         if (kind === 'manuscript') {
-          setDraft({ ...draft, assets: { ...draft.assets, manuscriptPath: data.path } });
+          const nextDraft: BookProject = {
+            ...draft,
+            assets: { ...draft.assets, manuscriptPath: data.path },
+          };
+          setDraft(nextDraft);
           void checkLocalFile(data.path, setManuscriptInfo);
-          void loadManuscriptContent(data.path, true);
+          // Shift to Local-First Manuscript Scanning immediately on file attach (native .doc/.docx/.rtf/.pdf/etc.)
+          void handleLocalScanAutofill(nextDraft, true);
         } else {
           setCoverDims(null);
           setDraft({ ...draft, assets: { ...draft.assets, coverPath: data.path } });
@@ -2183,7 +2452,7 @@ export default function App() {
             title={
               updateInfo?.updateAvailable
                 ? `New version v${updateInfo.latestVersion} available — click to download`
-                : `Version ${updateInfo?.currentVersion || '1.1.0'} — click to check for updates`
+                : `Version ${updateInfo?.currentVersion || '1.2.0'} — click to check for updates`
             }
             onClick={() =>
               updateInfo?.updateAvailable ? setShowUpdateModal(true) : void handleCheckUpdates(true)
@@ -2719,9 +2988,10 @@ export default function App() {
                     type="button"
                     className="btn-secondary"
                     disabled={busy}
-                    onClick={() => void handleAutoFillWithGemini()}
+                    title="Reads your attached .doc / .docx / .rtf / .pdf locally offline and fills chapters & metadata"
+                    onClick={() => void handleLocalScanAutofill()}
                   >
-                    Auto-Fill Book (Gemini)
+                    Scan Manuscript Locally
                   </button>
                   <button
                     type="button"
@@ -2800,7 +3070,11 @@ export default function App() {
                 )}
 
                 {autofillProposal && (
-                  <div className="editorial-card" style={{ borderLeftColor: 'var(--sem-violet)' }}>
+                  <div
+                    ref={proposalCardRef}
+                    className="editorial-card"
+                    style={{ borderLeftColor: 'var(--sem-violet)' }}
+                  >
                     <div
                       style={{
                         display: 'flex',
@@ -2813,12 +3087,11 @@ export default function App() {
                       <div>
                         <h2 className="editorial-card-title">
                           {autofillProposal.capturedFromGemini
-                            ? 'Captured Gemini Suggestions — Pick, Edit & Apply'
-                            : 'Manuscript Auto-Fill Suggestions — Pick, Edit & Apply'}
+                            ? 'AI Partner Suggestions — Already Applied to Empty Fields (Pick Blurb Style or Refine)'
+                            : 'Local Scan Suggestions — Pick Blurb Style or Refine'}
                         </h2>
                         <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
-                          Choose a blurb option, tweak any text you like, and apply everything in one
-                          click.
+                          Blank fields below were updated automatically. Choose an alternative blurb style or tweak any box and click <strong>Overwrite &amp; Save All</strong>.
                         </p>
                       </div>
                       <button
@@ -2826,7 +3099,7 @@ export default function App() {
                         className="btn-secondary"
                         onClick={() => setAutofillProposal(null)}
                       >
-                        Dismiss
+                        Done / Hide Panel
                       </button>
                     </div>
 
@@ -2849,12 +3122,12 @@ export default function App() {
                     </div>
 
                     <div className="grid-form">
-                      <div className="field full">
-                        <label htmlFor="prop-blurb">Selected Blurb (Editable)</label>
-                        <textarea
-                          id="prop-blurb"
-                          value={editedProposalBlurb}
-                          onChange={(e) => setEditedProposalBlurb(e.target.value)}
+                      <div className="field">
+                        <label htmlFor="prop-title">Suggested Title (Editable)</label>
+                        <input
+                          id="prop-title"
+                          value={editedProposalTitle}
+                          onChange={(e) => setEditedProposalTitle(e.target.value)}
                         />
                       </div>
                       <div className="field">
@@ -2866,6 +3139,30 @@ export default function App() {
                         />
                       </div>
                       <div className="field">
+                        <label htmlFor="prop-af">Author First Name</label>
+                        <input
+                          id="prop-af"
+                          value={editedProposalAuthorFirst}
+                          onChange={(e) => setEditedProposalAuthorFirst(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="prop-al">Author Last Name</label>
+                        <input
+                          id="prop-al"
+                          value={editedProposalAuthorLast}
+                          onChange={(e) => setEditedProposalAuthorLast(e.target.value)}
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="prop-blurb">Selected Blurb (Editable)</label>
+                        <textarea
+                          id="prop-blurb"
+                          value={editedProposalBlurb}
+                          onChange={(e) => setEditedProposalBlurb(e.target.value)}
+                        />
+                      </div>
+                      <div className="field full">
                         <label htmlFor="prop-kw">Suggested 7 Keywords (Editable)</label>
                         <input
                           id="prop-kw"
@@ -2921,7 +3218,7 @@ export default function App() {
                         className="btn-primary"
                         onClick={() => void handleApplyAutofillProposal()}
                       >
-                        Apply Selected &amp; Save Book
+                        Overwrite &amp; Save All Above Into Book Details
                       </button>
                     </div>
                   </div>
@@ -2934,17 +3231,17 @@ export default function App() {
                         <div>
                           <h2 className="editorial-card-title">
                             {draft.assets.manuscriptPath
-                              ? 'Guided Book Check — Looks Good or Tweak Below'
-                              : 'Step 1: Attach Your Book Manuscript First'}
+                              ? 'Local-First Manuscript Scan & Book Readiness'
+                              : 'Step 1: Attach Your Book Manuscript (.doc, .docx, .rtf, .pdf, .txt)'}
                           </h2>
                           <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
                             {draft.assets.manuscriptPath
-                              ? 'We scanned your manuscript and prepared your chapters, blurb options, keywords, and Cast & Continuity. Only the highlighted items below still need a quick decision.'
-                              : 'No need to fill in empty boxes. Attach your Word, PDF, EPUB, or text manuscript and we will suggest the title, blurb, keywords, chapters, and Cast & Continuity automatically.'}
+                              ? 'Basic chapters, title, author, blurb, keywords, categories, and Cast & Continuity are extracted locally right on your PC — no browser needed. Only escalate to your AI browser partner if you want extra polish.'
+                              : 'Attach your Word (.doc or .docx), RTF, PDF, EPUB, or text manuscript and DTW will scan it locally offline to fill in your chapters and book boxes automatically.'}
                           </p>
                         </div>
-                        <div className="hero-actions">
-                          {!draft.assets.manuscriptPath ? (
+                        {!draft.assets.manuscriptPath && (
+                          <div className="hero-actions">
                             <button
                               type="button"
                               className="btn-primary"
@@ -2953,45 +3250,69 @@ export default function App() {
                             >
                               Attach Manuscript...
                             </button>
-                          ) : (
-                            <>
+                          </div>
+                        )}
+                      </div>
+
+                      {draft.assets.manuscriptPath && (
+                        <>
+                          <div className="pill-row" style={{ marginTop: 12 }}>
+                            <span className="pill ok">
+                              Manuscript: {manuscriptWordCount.toLocaleString()} words · {analysis?.sections?.length ?? 0} chapter(s)
+                            </span>
+                            <span className={`pill ${!isPlaceholderBookTitle(draft.metadata.title) ? 'ok' : 'amber'}`}>
+                              {!isPlaceholderBookTitle(draft.metadata.title) ? 'Title: Ready' : 'Needs: Title'}
+                            </span>
+                            <span className={`pill ${draft.metadata.authorFirstName || draft.metadata.authorLastName ? 'ok' : 'amber'}`}>
+                              {draft.metadata.authorFirstName || draft.metadata.authorLastName
+                                ? `Author: ${`${draft.metadata.authorFirstName} ${draft.metadata.authorLastName}`.trim()}`
+                                : 'Needs: Author Name'}
+                            </span>
+                            <span className={`pill ${draft.assets.coverPath ? 'ok' : 'amber'}`}>
+                              {draft.assets.coverPath ? 'Cover: Attached' : 'Needs: Cover Image'}
+                            </span>
+                            <span className="pill accent">
+                              Price: £{Number(draft.pricing.listPriceGbp || 0).toFixed(2)} ({draft.format === 'paperback' ? 'Paperback' : 'Kindle eBook'})
+                            </span>
+                          </div>
+
+                          {lastScanSummary && (
+                            <div className="notice" style={{ marginTop: 10, fontSize: 13 }}>
+                              {lastScanSummary}
+                            </div>
+                          )}
+
+                          <div className="autofill-action-strip">
+                            <div className="autofill-action-group">
                               <button
                                 type="button"
                                 className="btn-primary"
                                 disabled={busy}
-                                onClick={() => void handleAutoFillWithGemini()}
+                                title="Runs 100% offline in C# — reads .doc / .docx / .rtf / .pdf and populates blank fields + chapters instantly"
+                                onClick={() => void handleLocalScanAutofill()}
                               >
-                                Looks Good — Auto-Fill Book
+                                Local Scan: Extract Chapters &amp; Fill Fields (Offline)
                               </button>
                               <button
                                 type="button"
                                 className="btn-secondary"
                                 disabled={busy}
-                                onClick={() => void handleRunPipeline('live')}
+                                title="Optional: sends manuscript excerpts to your logged-in Gemini / ChatGPT / Claude Chrome tab for richer blurb & category suggestions"
+                                onClick={() => void handleAutoFillWithGemini()}
                               >
-                                Fill in My Chrome KDP →
+                                Optional: Enhance with AI Partner (Chrome Browser)
                               </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      {draft.assets.manuscriptPath && (
-                        <div className="pill-row" style={{ marginTop: 12 }}>
-                          <span className="pill ok">
-                            Manuscript: {manuscriptWordCount.toLocaleString()} words · {analysis?.sections?.length || 1} chapter(s)
-                          </span>
-                          <span className={`pill ${draft.metadata.authorFirstName || draft.metadata.authorLastName ? 'ok' : 'warn'}`}>
-                            {draft.metadata.authorFirstName || draft.metadata.authorLastName
-                              ? `Author: ${`${draft.metadata.authorFirstName} ${draft.metadata.authorLastName}`.trim()}`
-                              : 'Needs Decision: Author Name'}
-                          </span>
-                          <span className={`pill ${draft.assets.coverPath ? 'ok' : 'warn'}`}>
-                            {draft.assets.coverPath ? 'Cover: Attached' : 'Needs Decision: Cover Image'}
-                          </span>
-                          <span className="pill accent">
-                            Price: £{Number(draft.pricing.listPriceGbp || 0).toFixed(2)} ({draft.format === 'paperback' ? 'Paperback' : 'Kindle eBook'})
-                          </span>
-                        </div>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={busy}
+                                onClick={() => setEditorTab('assets')}
+                              >
+                                View Chapters &amp; Writing Desk ({analysis?.sections?.length ?? 0}) →
+                              </button>
+                            </div>
+                          </div>
+                        </>
                       )}
                     </div>
 
@@ -2999,7 +3320,7 @@ export default function App() {
                       <h2 className="editorial-card-title">Book Metadata &amp; KDP AI Disclosure</h2>
                       <p className="editorial-card-sub">
                         Core title, author, listing blurb, keywords, and Amazon KDP&apos;s mandatory
-                        AI-generated content declaration.
+                        AI-generated content declaration. Fields populated automatically show a badge below.
                       </p>
                       <div className="grid-form">
                       <div className="field">
@@ -3026,8 +3347,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field full">
-                        <label htmlFor="title">Book Title</label>
+                      <div className={`field full ${updatedFieldBadges.title === 'ai' ? 'field-updated-ai' : updatedFieldBadges.title === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="title">Book Title</label>
+                          {updatedFieldBadges.title && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.title === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.title === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
+                            </span>
+                          )}
+                        </div>
                         <input
                           id="title"
                           value={draft.metadata.title}
@@ -3039,8 +3367,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field full">
-                        <label htmlFor="subtitle">Subtitle (Optional)</label>
+                      <div className={`field full ${updatedFieldBadges.subtitle === 'ai' ? 'field-updated-ai' : updatedFieldBadges.subtitle === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="subtitle">Subtitle (Optional)</label>
+                          {updatedFieldBadges.subtitle && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.subtitle === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.subtitle === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
+                            </span>
+                          )}
+                        </div>
                         <input
                           id="subtitle"
                           value={draft.metadata.subtitle}
@@ -3052,8 +3387,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field">
-                        <label htmlFor="author-first">Author First Name</label>
+                      <div className={`field ${updatedFieldBadges.authorFirst === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorFirst === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="author-first">Author First Name</label>
+                          {updatedFieldBadges.authorFirst && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.authorFirst === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.authorFirst === 'ai' ? 'AI Partner' : 'Local Scan'}
+                            </span>
+                          )}
+                        </div>
                         <input
                           id="author-first"
                           placeholder="First name"
@@ -3066,8 +3408,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field">
-                        <label htmlFor="author-last">Author Last Name</label>
+                      <div className={`field ${updatedFieldBadges.authorLast === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorLast === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="author-last">Author Last Name</label>
+                          {updatedFieldBadges.authorLast && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.authorLast === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.authorLast === 'ai' ? 'AI Partner' : 'Local Scan'}
+                            </span>
+                          )}
+                        </div>
                         <input
                           id="author-last"
                           placeholder="Last name"
@@ -3080,8 +3429,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field full">
-                        <label htmlFor="blurb">Book Description / Blurb</label>
+                      <div className={`field full ${updatedFieldBadges.blurb === 'ai' ? 'field-updated-ai' : updatedFieldBadges.blurb === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="blurb">Book Description / Blurb</label>
+                          {updatedFieldBadges.blurb && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.blurb === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.blurb === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
+                            </span>
+                          )}
+                        </div>
                         <textarea
                           id="blurb"
                           value={draft.metadata.descriptionHtml}
@@ -3093,8 +3449,15 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className="field full">
-                        <label htmlFor="keywords">Keywords (up to 7, comma-separated)</label>
+                      <div className={`field full ${updatedFieldBadges.keywords === 'ai' ? 'field-updated-ai' : updatedFieldBadges.keywords === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="keywords">Keywords (up to 7, comma-separated)</label>
+                          {updatedFieldBadges.keywords && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.keywords === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.keywords === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
+                            </span>
+                          )}
+                        </div>
                         <input
                           id="keywords"
                           value={keywordsText}
@@ -3102,8 +3465,15 @@ export default function App() {
                           placeholder="cozy mystery, british coast, village detective"
                         />
                       </div>
-                      <div className="field full">
-                        <label htmlFor="categories">Categories (up to 3, one per line)</label>
+                      <div className={`field full ${updatedFieldBadges.categories === 'ai' ? 'field-updated-ai' : updatedFieldBadges.categories === 'local' ? 'field-updated' : ''}`}>
+                        <div className="field-label-row">
+                          <label htmlFor="categories">Categories (up to 3, one per line)</label>
+                          {updatedFieldBadges.categories && (
+                            <span className={`field-updated-badge ${updatedFieldBadges.categories === 'ai' ? 'ai' : ''}`}>
+                              {updatedFieldBadges.categories === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
+                            </span>
+                          )}
+                        </div>
                         <textarea
                           id="categories"
                           value={categoriesText}
@@ -3211,7 +3581,7 @@ export default function App() {
                       <div className="grid-form">
                         <div className="field full">
                           <label htmlFor="manuscript-path">
-                            Manuscript File (.pdf, .docx, .epub, .odt, .rtf, .txt, .md, .html)
+                            Manuscript File (.doc, .docx, .pdf, .epub, .odt, .rtf, .txt, .md, .html)
                           </label>
                           <div className="file-row">
                             <input
@@ -3449,7 +3819,7 @@ export default function App() {
                       >
                         <div>
                           <h2 className="editorial-card-title">
-                            Author&apos;s Writing Desk (.docx / .rtf / .pdf / .epub / .odt / .html / .md / .txt)
+                            Author&apos;s Writing Desk (.doc / .docx / .rtf / .pdf / .epub / .odt / .html / .md / .txt)
                           </h2>
                           <p className="editorial-card-sub" style={{ marginBottom: 0 }}>
                             Distraction-free writing canvas with floating selection formatting,{' '}
@@ -3459,11 +3829,11 @@ export default function App() {
                         <div className="hero-actions">
                           <button
                             type="button"
-                            className="btn-secondary"
-                            disabled={busy || !manuscriptText.trim()}
-                            onClick={() => void analyzeManuscript()}
+                            className="btn-primary"
+                            disabled={busy || (!manuscriptText.trim() && !draft.assets.manuscriptPath.trim())}
+                            onClick={() => void handleLocalScanAutofill()}
                           >
-                            Scan Chapters &amp; Audit
+                            Scan Chapters &amp; Fill Details (Local)
                           </button>
                           <button
                             type="button"
@@ -3479,7 +3849,7 @@ export default function App() {
                             disabled={busy}
                             onClick={() => void handleFinalEditorialPass()}
                           >
-                            Final Editorial Pass
+                            Final Editorial Pass (AI)
                           </button>
                         </div>
                       </div>
@@ -3509,66 +3879,132 @@ export default function App() {
                       </div>
 
                       {analysis && analysis.sections.length > 0 && (
-                        <div style={{ margin: '8px 0' }}>
-                          <div
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              marginBottom: 6,
-                              gap: 8,
-                            }}
-                          >
-                            <span className="pane-label">
-                              Detected Chapters ({analysis.sections.length}) · ~
-                              {analysis.estimatedReadingMinutes} min read
-                            </span>
-                            {activeSection && (
-                              <button
-                                type="button"
-                                className="btn-secondary"
-                                style={{ padding: '4px 10px', fontSize: 12 }}
-                                disabled={busy}
-                                onClick={() => void handleSendActiveChapterToGemini()}
-                              >
-                                Send &ldquo;{activeSection.heading.slice(0, 28)}&rdquo; to AI Partner
-                              </button>
-                            )}
+                        <div style={{ margin: '10px 0 12px' }}>
+                          <div className="chapter-active-banner" role="status">
+                            <div>
+                              <div className="chapter-active-title">
+                                {activeSection && activeSectionIdx !== null
+                                  ? `Editing Chapter ${activeSectionIdx + 1} of ${analysis.sections.length}: ${activeSection.heading}`
+                                  : `Editing Full Manuscript (${analysis.sections.length} Chapters Detected)`}
+                              </div>
+                              <div className="chapter-active-sub">
+                                {activeSection
+                                  ? `${activeSection.wordCount.toLocaleString()} words in this chapter · Click any chapter card below to switch instantly`
+                                  : `${manuscriptWordCount.toLocaleString()} total words · ~${analysis.estimatedReadingMinutes} min read · Click any chapter card below to focus on it`}
+                              </div>
+                            </div>
+                            <div className="hero-actions">
+                              {activeSectionIdx !== null && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '5px 10px', fontSize: 12 }}
+                                    disabled={activeSectionIdx <= 0}
+                                    onClick={() => {
+                                      setActiveSectionIdx((i) => (i !== null && i > 0 ? i - 1 : 0));
+                                      setChapterReview(null);
+                                      setManuscriptSelection({ start: 0, end: 0, text: '' });
+                                    }}
+                                  >
+                                    ← Prev
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '5px 10px', fontSize: 12 }}
+                                    disabled={activeSectionIdx >= analysis.sections.length - 1}
+                                    onClick={() => {
+                                      setActiveSectionIdx((i) =>
+                                        i !== null && i < analysis.sections.length - 1 ? i + 1 : i
+                                      );
+                                      setChapterReview(null);
+                                      setManuscriptSelection({ start: 0, end: 0, text: '' });
+                                    }}
+                                  >
+                                    Next →
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '5px 10px', fontSize: 12 }}
+                                    onClick={() => {
+                                      setActiveSectionIdx(null);
+                                      setChapterReview(null);
+                                      setManuscriptSelection({ start: 0, end: 0, text: '' });
+                                    }}
+                                  >
+                                    Show Full Book
+                                  </button>
+                                </>
+                              )}
+                              {activeSection && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '5px 10px', fontSize: 12 }}
+                                  disabled={busy}
+                                  onClick={() => void handleSendActiveChapterToGemini()}
+                                >
+                                  Ask AI Partner About This Chapter
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="pill-row">
+
+                          <div className="chapter-nav-grid" role="list" aria-label="Detected Book Chapters">
                             <button
                               type="button"
-                              className={`theme-pill ${activeSectionIdx === null ? 'active' : ''}`}
-                              style={{
-                                border: '1px solid var(--border-subtle)',
-                                borderRadius: 6,
-                              }}
+                              role="listitem"
+                              className={`chapter-card ${activeSectionIdx === null ? 'active' : ''}`}
                               onClick={() => {
                                 setActiveSectionIdx(null);
                                 setChapterReview(null);
                                 setManuscriptSelection({ start: 0, end: 0, text: '' });
                               }}
                             >
-                              Full Book
+                              <span className="chapter-card-num">ALL</span>
+                              <span className="chapter-card-body">
+                                <span className="chapter-card-heading">Full Manuscript</span>
+                                <span className="chapter-card-meta">
+                                  <span>{manuscriptWordCount.toLocaleString()} words</span>
+                                  {activeSectionIdx === null && <span className="pill ok" style={{ padding: '1px 6px', fontSize: 12 }}>ACTIVE</span>}
+                                </span>
+                              </span>
                             </button>
-                            {analysis.sections.map((sec, idx) => (
-                              <button
-                                key={`${sec.heading}-${idx}`}
-                                type="button"
-                                className={`theme-pill ${activeSectionIdx === idx ? 'active' : ''}`}
-                                style={{
-                                  border: '1px solid var(--border-subtle)',
-                                  borderRadius: 6,
-                                }}
-                                onClick={() => {
-                                  setActiveSectionIdx(idx);
-                                  setChapterReview(null);
-                                  setManuscriptSelection({ start: 0, end: 0, text: '' });
-                                }}
-                              >
-                                {sec.heading} ({sec.wordCount.toLocaleString()}w)
-                              </button>
-                            ))}
+                            {analysis.sections.map((sec, idx) => {
+                              const isCurrent = activeSectionIdx === idx;
+                              return (
+                                <button
+                                  key={`${sec.heading}-${idx}`}
+                                  type="button"
+                                  role="listitem"
+                                  className={`chapter-card ${isCurrent ? 'active' : ''}`}
+                                  onClick={() => {
+                                    setActiveSectionIdx(idx);
+                                    setChapterReview(null);
+                                    setManuscriptSelection({ start: 0, end: 0, text: '' });
+                                  }}
+                                >
+                                  <span className="chapter-card-num">
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </span>
+                                  <span className="chapter-card-body">
+                                    <span className="chapter-card-heading" title={sec.heading}>
+                                      {sec.heading}
+                                    </span>
+                                    <span className="chapter-card-meta">
+                                      <span>{sec.wordCount.toLocaleString()}w</span>
+                                      {isCurrent && (
+                                        <span className="pill ok" style={{ padding: '1px 6px', fontSize: 12 }}>
+                                          EDITING
+                                        </span>
+                                      )}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -3622,7 +4058,11 @@ export default function App() {
                         trimSize={draft.paperback?.trimSize ?? '6 x 9 in'}
                         plainText={displayedEditorText}
                         richHtml={displayedRichHtml}
-                        wordCount={manuscriptWordCount}
+                        wordCount={
+                          displayedEditorText.trim()
+                            ? displayedEditorText.trim().split(/\s+/).length
+                            : 0
+                        }
                         autoSaveState={autoSaveState}
                         busy={busy}
                         isLightTheme={theme === 'paper'}

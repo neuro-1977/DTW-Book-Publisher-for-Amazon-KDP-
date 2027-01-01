@@ -491,13 +491,13 @@ textarea {
 /* Sanctum Tab Bar */
 .sanctum-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 8px 16px;
+  gap: 5px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   flex-shrink: 0;
-  overflow-x: auto;
 }
 
 .sanctum-tab {
@@ -505,10 +505,10 @@ textarea {
   color: var(--text-secondary);
   border: 1px solid transparent;
   border-radius: 6px;
-  padding: 7px 13px;
+  padding: 6px 10px;
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
@@ -1446,4 +1446,172 @@ textarea {
   background: var(--sem-error-bg);
   border-color: var(--sem-error-border);
   color: var(--sem-error);
+}
+
+/* ==========================================================================
+   v1.2.0 Local-First Autofill Field Highlights & High-Visibility Chapter Nav
+   ========================================================================== */
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-updated-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--sem-ok-bg);
+  border: 1px solid var(--sem-ok-border);
+  color: var(--sem-ok);
+}
+
+.field-updated-badge.ai {
+  background: var(--sem-violet-bg);
+  border-color: var(--sem-violet-border);
+  color: var(--sem-violet);
+}
+
+.field.field-updated input,
+.field.field-updated textarea,
+.field.field-updated select {
+  border-color: var(--sem-ok);
+  box-shadow: 0 0 0 2px var(--sem-ok-bg);
+}
+
+.field.field-updated-ai input,
+.field.field-updated-ai textarea,
+.field.field-updated-ai select {
+  border-color: var(--sem-violet);
+  box-shadow: 0 0 0 2px var(--sem-violet-bg);
+}
+
+.autofill-action-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.autofill-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chapter-active-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--accent-surface);
+  border: 1px solid var(--border-strong);
+  margin: 10px 0 8px;
+}
+
+.chapter-active-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent-bright);
+}
+
+.chapter-active-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.chapter-nav-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 4px 2px 6px;
+}
+
+.chapter-card {
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+.chapter-card:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-surface);
+}
+
+.chapter-card.active {
+  border-color: var(--accent);
+  border-left: 4px solid var(--accent);
+  background: var(--accent-surface);
+  box-shadow: 0 0 0 1px var(--border-frame);
+}
+
+.chapter-card-num {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-card.active .chapter-card-num {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.chapter-card-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chapter-card-heading {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chapter-card-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
