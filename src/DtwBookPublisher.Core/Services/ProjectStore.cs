@@ -92,6 +92,11 @@ public sealed class ProjectStore
         project.Automation.StopBeforePublish = true;
         project.Automation.DryRun = true;
         project.Automation.ExplicitProductionPublishConfirmed = false;
+        project.UserLockedFields = (project.UserLockedFields ?? [])
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        project.CustomChapterHeadings ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         project.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         lock (_ioLock)
@@ -113,6 +118,37 @@ public sealed class ProjectStore
             }
         }
         return project;
+    }
+
+    /// <summary>
+    /// One-way override sovereignty lock: marks every non-empty, non-preset metadata field
+    /// currently saved by the author as user-owned so future re-scans or imports never revert them.
+    /// </summary>
+    public static void ApplyOneWayOverrideLock(BookProject project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var locked = new HashSet<string>(project.UserLockedFields ?? [], StringComparer.OrdinalIgnoreCase);
+
+        void LockIfOwned(string key, string? value)
+        {
+            if (!ManuscriptAnalyzerService.IsBlankOrPreset(value) &&
+                !(key == "title" && ManuscriptAnalyzerService.IsPlaceholderTitle(value)))
+            {
+                locked.Add(key);
+            }
+        }
+
+        LockIfOwned("title", project.Metadata.Title);
+        LockIfOwned("subtitle", project.Metadata.Subtitle);
+        LockIfOwned("authorFirstName", project.Metadata.AuthorFirstName);
+        LockIfOwned("authorLastName", project.Metadata.AuthorLastName);
+        LockIfOwned("descriptionHtml", project.Metadata.DescriptionHtml);
+        if (project.Metadata.Keywords.Any(k => !ManuscriptAnalyzerService.IsBlankOrPreset(k)))
+            locked.Add("keywords");
+        if (project.Metadata.Categories.Any(c => !ManuscriptAnalyzerService.IsBlankOrPreset(c)))
+            locked.Add("categories");
+
+        project.UserLockedFields = locked.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public bool DeleteProject(string projectId)

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using DtwBookPublisher.Core.Services;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -8,8 +9,11 @@ namespace DtwBookPublisher.Host;
 
 public sealed class MainWindow : Form
 {
+    private const int WmGetMinMaxInfo = 0x0024;
+    private const int WmNcCalcSize = 0x0083;
     private const int WmNcHitTest = 0x0084;
     private const int WmNcLButtonDown = 0x00A1;
+    private const int HtClient = 1;
     private const int HtCaption = 2;
     private const int HtLeft = 10;
     private const int HtRight = 11;
@@ -19,7 +23,13 @@ public sealed class MainWindow : Form
     private const int HtBottom = 15;
     private const int HtBottomLeft = 16;
     private const int HtBottomRight = 17;
-    private const int ResizeGrip = 6;
+
+    // Retained native window styles so Windows 11 owns Aero Snap, Win+Arrow, edge/corner snapping, and Snap Layouts.
+    private const int WsThickFrame = 0x00040000;
+    private const int WsMinimizeBox = 0x00020000;
+    private const int WsMaximizeBox = 0x00010000;
+    private const int WsSysMenu = 0x00080000;
+    private const uint MonitorDefaultToNearest = 0x00000002;
 
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaWindowCornerPreference = 33;
@@ -32,10 +42,41 @@ public sealed class MainWindow : Form
     private static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr handle, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public NativePoint Reserved;
+        public NativePoint MaxSize;
+        public NativePoint MaxPosition;
+        public NativePoint MinTrackSize;
+        public NativePoint MaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public NativeRect Monitor;
+        public NativeRect WorkArea;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
 
     public MainWindow(string serverUrl)
     {
@@ -43,9 +84,10 @@ public sealed class MainWindow : Form
         Text = "DTW Book Publisher";
         FormBorderStyle = FormBorderStyle.None;
         Padding = new Padding(1);
-        Width = 1360;
-        Height = 860;
-        MinimumSize = new Size(980, 640);
+        Width = 1280;
+        Height = 800;
+        // 640x480 allows clean 50/50 side-by-side Windows Aero Snap on 1366px-17" laptop screens.
+        MinimumSize = new Size(640, 480);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(6, 8, 12);
         ForeColor = Color.FromArgb(241, 245, 249);
@@ -75,6 +117,16 @@ public sealed class MainWindow : Form
         Load += OnFormLoadAsync;
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.Style |= WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu;
+            return parameters;
+        }
+    }
+
     private void ApplyNativeDarkFrame()
     {
         try
@@ -93,28 +145,67 @@ public sealed class MainWindow : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WmNcHitTest && WindowState == FormWindowState.Normal)
+        // Consume non-client border calculation while retaining WS_THICKFRAME so Windows
+        // owns Aero Snap, Win+Arrow, edge/corner snapping, and resizing with zero white chrome.
+        if (m.Msg == WmNcCalcSize && m.WParam != IntPtr.Zero)
         {
-            var raw = m.LParam.ToInt64();
-            var x = (short)(raw & 0xFFFF);
-            var y = (short)((raw >> 16) & 0xFFFF);
-            var pt = PointToClient(new Point(x, y));
-            var left = pt.X <= ResizeGrip;
-            var right = pt.X >= ClientSize.Width - ResizeGrip;
-            var top = pt.Y <= ResizeGrip;
-            var bottom = pt.Y >= ClientSize.Height - ResizeGrip;
-
-            if (top && left) { m.Result = (IntPtr)HtTopLeft; return; }
-            if (top && right) { m.Result = (IntPtr)HtTopRight; return; }
-            if (bottom && left) { m.Result = (IntPtr)HtBottomLeft; return; }
-            if (bottom && right) { m.Result = (IntPtr)HtBottomRight; return; }
-            if (left) { m.Result = (IntPtr)HtLeft; return; }
-            if (right) { m.Result = (IntPtr)HtRight; return; }
-            if (top) { m.Result = (IntPtr)HtTop; return; }
-            if (bottom) { m.Result = (IntPtr)HtBottom; return; }
+            m.Result = IntPtr.Zero;
+            return;
         }
 
         base.WndProc(ref m);
+
+        if (m.Msg == WmGetMinMaxInfo && m.LParam != IntPtr.Zero)
+        {
+            ApplyMonitorBounds(m.LParam);
+        }
+
+        if (m.Msg != WmNcHitTest
+            || WindowState == FormWindowState.Maximized
+            || m.Result.ToInt32() != HtClient)
+        {
+            return;
+        }
+
+        var client = PointToClient(Cursor.Position);
+        var grip = Math.Max(6, LogicalToDeviceUnits(8));
+        var left = client.X <= grip;
+        var right = client.X >= ClientSize.Width - grip;
+        var top = client.Y <= grip;
+        var bottom = client.Y >= ClientSize.Height - grip;
+
+        m.Result = (left, right, top, bottom) switch
+        {
+            (true, _, true, _) => new IntPtr(HtTopLeft),
+            (_, true, true, _) => new IntPtr(HtTopRight),
+            (true, _, _, true) => new IntPtr(HtBottomLeft),
+            (_, true, _, true) => new IntPtr(HtBottomRight),
+            (true, _, _, _) => new IntPtr(HtLeft),
+            (_, true, _, _) => new IntPtr(HtRight),
+            (_, _, true, _) => new IntPtr(HtTop),
+            (_, _, _, true) => new IntPtr(HtBottom),
+            _ => m.Result,
+        };
+    }
+
+    private void ApplyMonitorBounds(IntPtr lParam)
+    {
+        var monitor = MonitorFromWindow(Handle, MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero) return;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref info)) return;
+
+        var monitorRect = Rectangle.FromLTRB(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom);
+        var workRect = Rectangle.FromLTRB(info.WorkArea.Left, info.WorkArea.Top, info.WorkArea.Right, info.WorkArea.Bottom);
+        var bounds = WindowSnapMath.CalculateMaximizeWorkAreaBounds(monitorRect, workRect);
+
+        var minMax = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+        minMax.MaxPosition.X = bounds.X;
+        minMax.MaxPosition.Y = bounds.Y;
+        minMax.MaxSize.X = bounds.Width;
+        minMax.MaxSize.Y = bounds.Height;
+        minMax.MaxTrackSize = minMax.MaxSize;
+        Marshal.StructureToPtr(minMax, lParam, true);
     }
 
     public void BeginNativeDrag()
@@ -123,7 +214,7 @@ public sealed class MainWindow : Form
         BeginInvoke((Action)(() =>
         {
             ReleaseCapture();
-            SendMessage(Handle, WmNcLButtonDown, HtCaption, 0);
+            SendMessage(Handle, WmNcLButtonDown, new IntPtr(HtCaption), IntPtr.Zero);
         }));
     }
 
@@ -138,10 +229,18 @@ public sealed class MainWindow : Form
         if (IsDisposed) return;
         BeginInvoke((Action)(() =>
         {
-            MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
-            WindowState = WindowState == FormWindowState.Maximized
-                ? FormWindowState.Normal
-                : FormWindowState.Maximized;
+            var workArea = Screen.FromHandle(Handle).WorkingArea;
+            if (WindowState == FormWindowState.Maximized)
+            {
+                var restore = WindowSnapMath.CalculateRestoreBounds(workArea, MinimumSize);
+                WindowState = FormWindowState.Normal;
+                Bounds = restore;
+            }
+            else
+            {
+                MaximizedBounds = workArea;
+                WindowState = FormWindowState.Maximized;
+            }
         }));
     }
 
@@ -160,10 +259,8 @@ public sealed class MainWindow : Form
             {
                 WindowState = FormWindowState.Normal;
             }
-            TopMost = true;
             Activate();
             BringToFront();
-            TopMost = false;
         }));
     }
 

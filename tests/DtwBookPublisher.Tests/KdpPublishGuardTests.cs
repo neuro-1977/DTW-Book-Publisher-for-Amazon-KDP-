@@ -1065,4 +1065,122 @@ public sealed class KdpPublishGuardTests
         Array.Copy(summary, 0, ole, (18 + 1) * SectorSize, summary.Length);
         return ole;
     }
+
+    [Fact]
+    public void ManuscriptHeuristicScanner_AbsorbsFreestyleUnformattedDraftWithPresetsAndBackstoryCues()
+    {
+        // Zero formal title, zero author line, zero chapter headings — pure freestyle draft!
+        const string freestyleDraft = """
+            It was pouring down when Margaret hurried past the bakery, thinking of her sister Clara who had moved away years ago.
+
+            "Have you seen Thomas around the pier?" she called out across the wet lane.
+
+            Thomas used to work as a harbour pilot before the storm took the old jetty.
+
+            The next morning, Margaret found a folded brass key taped inside her coat pocket.
+            """;
+
+        var draft = new BookProject { Metadata = new BookMetadata { Title = "Untitled Book Draft" } };
+        var result = ManuscriptAnalyzerService.Analyze(freestyleDraft, draft);
+
+        // Must never fail or leave sections empty — routes cleanly into unstructured fallback presets!
+        Assert.NotNull(result.HeuristicScan);
+        Assert.True(result.HeuristicScan!.UsedUnstructuredFallback);
+        Assert.Single(result.Sections);
+        Assert.Equal(ManuscriptHeuristicScanner.PresetChapterOne, result.Sections[0].Heading);
+        Assert.Equal(ManuscriptHeuristicScanner.PresetTitle, result.SuggestedTitle);
+        Assert.Equal(ManuscriptHeuristicScanner.PresetAuthorFirst, result.SuggestedAuthorFirstName);
+        Assert.Equal(ManuscriptHeuristicScanner.PresetAuthorLast, result.SuggestedAuthorLastName);
+
+        // Heuristic block tagging & backstory cues (zero LLM)
+        Assert.True(result.HeuristicScan.ProseBlockCount >= 2);
+        Assert.True(result.HeuristicScan.DialogueBlockCount >= 1);
+        Assert.True(result.HeuristicScan.SceneShiftCount >= 1);
+        Assert.Contains(result.HeuristicScan.BackstoryCues, c => c.EntityName == "Clara" && c.CueKind == "relationship");
+        Assert.Contains(result.HeuristicScan.BackstoryCues, c => c.EntityName == "Thomas" && c.CueKind == "history");
+        Assert.Contains(result.SuggestedContinuityEntries, e => e.Name == "Clara" && e.Notes.Contains("Backstory cue", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ProjectStore_EnforcesOneWayOverrideLockAndPreservesCustomChapterHeadings()
+    {
+        var tempStore = Path.Combine(Path.GetTempPath(), "dtw-lock-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ProjectStore(tempStore);
+            var proj = new BookProject
+            {
+                Metadata = new BookMetadata
+                {
+                    Title = "My Real Book Title",
+                    AuthorFirstName = ManuscriptHeuristicScanner.PresetAuthorFirst,
+                    AuthorLastName = ManuscriptHeuristicScanner.PresetAuthorLast,
+                    DescriptionHtml = "<p>Author-edited blurb.</p>"
+                },
+                CustomChapterHeadings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["0"] = "Chapter 1: Rain Over the Lane"
+                }
+            };
+
+            ProjectStore.ApplyOneWayOverrideLock(proj);
+            store.SaveProject(proj);
+
+            var reloaded = store.GetProject(proj.ProjectId);
+            Assert.NotNull(reloaded);
+            // Real user-owned fields lock one-way; [CHANGE ME: ...] presets stay unlocked!
+            Assert.Contains("title", reloaded!.UserLockedFields, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("descriptionHtml", reloaded.UserLockedFields, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain("authorFirstName", reloaded.UserLockedFields, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain("authorLastName", reloaded.UserLockedFields, StringComparer.OrdinalIgnoreCase);
+
+            // Re-scanning an unstructured freestyle draft preserves the author's custom chapter heading
+            var rescan = ManuscriptAnalyzerService.Analyze("Just a raw paragraph with no chapter markers at all.", reloaded);
+            Assert.Single(rescan.Sections);
+            Assert.Equal("Chapter 1: Rain Over the Lane", rescan.Sections[0].Heading);
+        }
+        finally
+        {
+            if (Directory.Exists(tempStore))
+                Directory.Delete(tempStore, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindowSnapMath_AndMainWindowContractEnableNativeWindowsAeroSnap()
+    {
+        // Primary monitor with 40px taskbar
+        var primary = WindowSnapMath.CalculateMaximizeWorkAreaBounds(
+            new System.Drawing.Rectangle(0, 0, 1920, 1080),
+            new System.Drawing.Rectangle(0, 0, 1920, 1040));
+        Assert.Equal(new System.Drawing.Rectangle(0, 0, 1920, 1040), primary);
+
+        // Secondary monitor at negative X origin
+        var secondary = WindowSnapMath.CalculateMaximizeWorkAreaBounds(
+            new System.Drawing.Rectangle(-1920, 0, 1920, 1080),
+            new System.Drawing.Rectangle(-1920, 0, 1920, 1040));
+        Assert.Equal(new System.Drawing.Rectangle(0, 0, 1920, 1040), secondary);
+
+        // Compact 1366x728 laptop restore stays strictly inside workArea
+        var work = new System.Drawing.Rectangle(0, 0, 1366, 728);
+        var restored = WindowSnapMath.CalculateRestoreBounds(work, new System.Drawing.Size(640, 480));
+        Assert.True(work.Contains(restored));
+        Assert.True(restored.Width >= 640 && restored.Height >= 480);
+
+        // Verify MainWindow.cs preserves native Win32 snap flags + WM_NCCALCSIZE + WM_GETMINMAXINFO
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? mainWindowPath = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "DtwBookPublisher.Host", "MainWindow.cs");
+            if (File.Exists(candidate)) { mainWindowPath = candidate; break; }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(mainWindowPath);
+        var src = File.ReadAllText(mainWindowPath!);
+        Assert.Contains("WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu", src, StringComparison.Ordinal);
+        Assert.Contains("WmNcCalcSize", src, StringComparison.Ordinal);
+        Assert.Contains("WmGetMinMaxInfo", src, StringComparison.Ordinal);
+        Assert.Contains("WindowSnapMath.CalculateMaximizeWorkAreaBounds", src, StringComparison.Ordinal);
+    }
 }

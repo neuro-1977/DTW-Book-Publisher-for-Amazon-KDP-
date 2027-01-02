@@ -356,9 +356,13 @@ public static class Program
             return Results.Ok(saved);
         });
 
-        app.MapPut("/api/projects/{id}", (string id, BookProject project, ProjectStore store) =>
+        app.MapPut("/api/projects/{id}", (string id, bool? lockManualEdits, BookProject project, ProjectStore store) =>
         {
             project.ProjectId = id;
+            if (lockManualEdits == true)
+            {
+                ProjectStore.ApplyOneWayOverrideLock(project);
+            }
             var saved = store.SaveProject(project);
             return Results.Ok(saved);
         });
@@ -568,7 +572,13 @@ public static class Program
 
             var analysis = ManuscriptAnalyzerService.Analyze(text, project, docTitle, docAuthor, sourceFileName);
             var unresolved = analysis.UnresolvedFields ?? [];
+            var presetsApplied = analysis.PresetFieldsApplied ?? [];
+            var unstructuredUsed = analysis.HeuristicScan?.UsedUnstructuredFallback ?? false;
             var formatLabel = string.IsNullOrWhiteSpace(format) ? "manuscript" : $".{format}" + (!string.IsNullOrWhiteSpace(detectedVariant) && detectedVariant != format ? $" ({detectedVariant})" : string.Empty);
+
+            var msg = unstructuredUsed
+                ? $"Absorbed unstructured {formatLabel} ({analysis.WordCount:N0} words) into {analysis.Sections.Count} editable draft bucket(s) — zero errors; replace any highlighted [CHANGE ME] presets whenever you're ready."
+                : $"Local scan read {formatLabel} ({analysis.WordCount:N0} words, {analysis.Sections.Count} chapter(s)) offline — populated book details & chapters directly.";
 
             return Results.Ok(new
             {
@@ -580,6 +590,9 @@ public static class Program
                 manuscriptText = text,
                 manuscriptHtml = html,
                 analysis,
+                unstructuredFallbackUsed = unstructuredUsed,
+                heuristicScan = analysis.HeuristicScan,
+                presetFieldsApplied = presetsApplied,
                 suggestedTitle = analysis.SuggestedTitle,
                 suggestedSubtitle = analysis.SuggestedSubtitle,
                 suggestedAuthorFirstName = analysis.SuggestedAuthorFirstName,
@@ -589,7 +602,7 @@ public static class Program
                 suggestedCategories = analysis.SuggestedCategories ?? [],
                 storyBibleEntries = analysis.SuggestedContinuityEntries,
                 unresolvedFields = unresolved,
-                message = $"Local scan read {formatLabel} ({analysis.WordCount:N0} words, {analysis.Sections.Count} chapter(s)) offline — populated book details & chapters directly."
+                message = msg
             });
         });
 

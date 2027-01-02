@@ -19,6 +19,26 @@ public sealed class BookProject
     public AuthorCraftMemory CraftPreferences { get; set; } = new();
     public List<ChapterRevisionSnapshot> RevisionSnapshots { get; set; } = [];
     public Dictionary<string, CachedChapterReview> ReviewCache { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// One-way override sovereignty lock (flat JSON persistence):
+    /// Field keys (e.g. "title", "subtitle", "authorFirstName", "authorLastName",
+    /// "descriptionHtml", "keywords", "categories") edited or saved by the author
+    /// so subsequent re-scans or imports NEVER overwrite manual overrides.
+    /// </summary>
+    public List<string> UserLockedFields { get; set; } = [];
+
+    /// <summary>
+    /// Custom author-edited chapter headings keyed by 0-based section index ("0", "1", ...),
+    /// preserved across re-scans when formal chapter markers were absent.
+    /// </summary>
+    public Dictionary<string, string> CustomChapterHeadings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when the manuscript was absorbed via the unstructured draft fallback container.
+    /// </summary>
+    public bool UnstructuredFallbackActive { get; set; }
+
     public bool FinalEditorialPassCompleted { get; set; }
     public KdpPipelineStage Stage { get; set; } = KdpPipelineStage.Draft;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

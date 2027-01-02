@@ -95,18 +95,27 @@ public static class KdpPrintMathService
         var items = new List<KdpPreflightItem>();
         var isPaperback = string.Equals(project.Format, "paperback", StringComparison.OrdinalIgnoreCase);
 
-        // 1. Title & Author
-        var hasTitle = !string.IsNullOrWhiteSpace(project.Metadata.Title);
+        // 1. Title & Author (editable [CHANGE ME: ...] presets warn gently instead of crashing raw drafts)
+        var titleRaw = (project.Metadata.Title ?? string.Empty).Trim();
+        var titleIsPreset = ManuscriptHeuristicScanner.IsPresetPlaceholder(titleRaw);
+        var hasTitle = !string.IsNullOrWhiteSpace(titleRaw) && !titleIsPreset;
         items.Add(new KdpPreflightItem(
             "Book Title",
-            hasTitle ? "pass" : "fail",
-            hasTitle ? $"\"{project.Metadata.Title}\"" : "Add a book title in Tab 1."));
+            hasTitle ? "pass" : (titleIsPreset ? "warn" : "fail"),
+            hasTitle
+                ? $"\"{titleRaw}\""
+                : (titleIsPreset ? $"Editable preset ({titleRaw}) — replace with your final title before KDP upload." : "Add a book title in Tab 1.")));
 
-        var hasAuthor = !string.IsNullOrWhiteSpace(project.Metadata.AuthorFirstName) || !string.IsNullOrWhiteSpace(project.Metadata.AuthorLastName);
+        var authorFirst = (project.Metadata.AuthorFirstName ?? string.Empty).Trim();
+        var authorLast = (project.Metadata.AuthorLastName ?? string.Empty).Trim();
+        var authorIsPreset = ManuscriptHeuristicScanner.IsPresetPlaceholder(authorFirst) || ManuscriptHeuristicScanner.IsPresetPlaceholder(authorLast);
+        var hasAuthor = (!string.IsNullOrWhiteSpace(authorFirst) || !string.IsNullOrWhiteSpace(authorLast)) && !authorIsPreset;
         items.Add(new KdpPreflightItem(
             "Author Name",
-            hasAuthor ? "pass" : "fail",
-            hasAuthor ? $"{project.Metadata.AuthorFirstName} {project.Metadata.AuthorLastName}".Trim() : "Enter the author's first and last name in Tab 1."));
+            hasAuthor ? "pass" : (authorIsPreset ? "warn" : "fail"),
+            hasAuthor
+                ? $"{authorFirst} {authorLast}".Trim()
+                : (authorIsPreset ? "Editable preset ([CHANGE ME: Author Name]) — replace before KDP upload." : "Enter the author's first and last name in Tab 1.")));
 
         // 2. Description / Blurb length (KDP max 4,000 chars)
         var descLen = (project.Metadata.DescriptionHtml ?? string.Empty).Trim().Length;

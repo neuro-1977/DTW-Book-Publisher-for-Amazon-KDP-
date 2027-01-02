@@ -1479,6 +1479,18 @@ textarea {
   color: var(--sem-violet);
 }
 
+.field-updated-badge.preset {
+  background: var(--sem-amber-bg);
+  border-color: var(--sem-amber-border);
+  color: var(--sem-amber);
+}
+
+.field-updated-badge.locked {
+  background: var(--accent-surface);
+  border-color: var(--border-frame);
+  color: var(--text-secondary);
+}
+
 .field.field-updated input,
 .field.field-updated textarea,
 .field.field-updated select {
@@ -1491,6 +1503,35 @@ textarea {
 .field.field-updated-ai select {
   border-color: var(--sem-violet);
   box-shadow: 0 0 0 2px var(--sem-violet-bg);
+}
+
+.field.field-preset input,
+.field.field-preset textarea,
+.field.field-preset select {
+  border-color: var(--sem-amber);
+  background: var(--sem-amber-bg);
+  box-shadow: 0 0 0 2px var(--sem-amber-bg);
+}
+
+.chapter-card.preset-card {
+  border-color: var(--sem-amber-border);
+}
+
+.chapter-rename-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.chapter-rename-row input {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--sem-amber);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 13px;
+  min-width: 210px;
 }
 
 .autofill-action-strip {

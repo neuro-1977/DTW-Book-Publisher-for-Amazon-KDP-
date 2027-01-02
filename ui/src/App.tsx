@@ -75,6 +75,9 @@ interface BookProject {
   livingCast?: LivingCastEntry[];
   craftPreferences?: AuthorCraftMemory;
   revisionSnapshots?: ChapterRevisionSnapshot[];
+  userLockedFields?: string[];
+  customChapterHeadings?: Record<string, string>;
+  unstructuredFallbackActive?: boolean;
   finalEditorialPassCompleted: boolean;
   stage: number | string;
   updatedAtUtc: string;
@@ -100,6 +103,17 @@ interface DetectedSection {
   wordCount: number;
 }
 
+interface HeuristicScanReport {
+  usedUnstructuredFallback: boolean;
+  fallbackReason: string;
+  metadataBlockCount: number;
+  headingBlockCount: number;
+  sceneShiftCount: number;
+  dialogueBlockCount: number;
+  proseBlockCount: number;
+  backstoryCues?: Array<{ entityName: string; cueKind: string; excerpt: string }>;
+}
+
 interface ManuscriptAnalysisResult {
   wordCount: number;
   estimatedReadingMinutes: number;
@@ -115,11 +129,30 @@ interface ManuscriptAnalysisResult {
   suggestedAuthorLastName?: string;
   suggestedCategories?: string[];
   unresolvedFields?: string[];
+  heuristicScan?: HeuristicScanReport | null;
+  presetFieldsApplied?: string[];
+}
+
+function isPresetPlaceholder(value: string | undefined): boolean {
+  return (value || '').trim().toUpperCase().startsWith('[CHANGE ME:');
 }
 
 function isPlaceholderBookTitle(title: string | undefined): boolean {
   const t = (title || '').trim().toLowerCase();
-  return !t || t === 'untitled book draft' || t === 'untitled' || t === 'new book';
+  return !t || isPresetPlaceholder(title) || t === 'untitled book draft' || t === 'untitled' || t === 'new book';
+}
+
+function isFieldUserLocked(project: BookProject | null | undefined, fieldKey: string): boolean {
+  return (project?.userLockedFields ?? []).some((k) => k.toLowerCase() === fieldKey.toLowerCase());
+}
+
+function withUserFieldLock(existing: string[] | undefined, fieldKey: string, value: string | undefined): string[] {
+  const set = new Set((existing ?? []).map((k) => k.trim()).filter(Boolean));
+  const v = (value || '').trim();
+  if (v && !isPresetPlaceholder(v) && !(fieldKey === 'title' && isPlaceholderBookTitle(v))) {
+    set.add(fieldKey);
+  }
+  return Array.from(set);
 }
 
 function normalizeHeadingMatch(text: string): string {
@@ -478,7 +511,8 @@ export default function App() {
   const [editedProposalKeywords, setEditedProposalKeywords] = useState<string>('');
   const [editedProposalCategories, setEditedProposalCategories] = useState<string>('');
   const [selectedBibleIds, setSelectedBibleIds] = useState<Record<string, boolean>>({});
-  const [updatedFieldBadges, setUpdatedFieldBadges] = useState<Record<string, 'local' | 'ai'>>({});
+  const [updatedFieldBadges, setUpdatedFieldBadges] = useState<Record<string, 'local' | 'ai' | 'preset'>>({});
+  const [chapterRenameInput, setChapterRenameInput] = useState<string>('');
   const [lastScanSummary, setLastScanSummary] = useState<string>('');
   const proposalCardRef = useRef<HTMLDivElement | null>(null);
   const [extStatus, setExtStatus] = useState<ExtensionStatus>({
@@ -1401,74 +1435,97 @@ export default function App() {
       keywords?: string[];
       categories?: string[];
       storyBibleEntries?: StoryBibleEntry[];
+      unstructuredFallbackUsed?: boolean;
     },
     source: 'local' | 'ai',
     overwriteExisting = false
-  ): Promise<{ updatedDraft: BookProject; updatedFields: string[] }> {
+  ): Promise<{ updatedDraft: BookProject; updatedFields: string[]; preservedLocked: string[] }> {
     const updatedFields: string[] = [];
-    const nextBadges: Record<string, 'local' | 'ai'> = { ...updatedFieldBadges };
+    const preservedLocked: string[] = [];
+    const nextBadges: Record<string, 'local' | 'ai' | 'preset'> = { ...updatedFieldBadges };
+
+    const locked = (key: string) => !overwriteExisting && isFieldUserLocked(baseDraft, key);
 
     let nextTitle = baseDraft.metadata.title;
-    if (
-      incoming.title?.trim() &&
-      (overwriteExisting || isPlaceholderBookTitle(baseDraft.metadata.title))
-    ) {
-      nextTitle = incoming.title.trim();
-      updatedFields.push('Title');
-      nextBadges.title = source;
+    if (incoming.title?.trim()) {
+      if (locked('title')) {
+        preservedLocked.push('Title');
+      } else if (overwriteExisting || isPlaceholderBookTitle(baseDraft.metadata.title)) {
+        nextTitle = incoming.title.trim();
+        const isPreset = isPresetPlaceholder(nextTitle);
+        updatedFields.push(isPreset ? 'Title (Preset)' : 'Title');
+        nextBadges.title = isPreset ? 'preset' : source;
+      }
     }
 
     let nextSubtitle = baseDraft.metadata.subtitle;
-    if (incoming.subtitle?.trim() && (overwriteExisting || !baseDraft.metadata.subtitle.trim())) {
-      nextSubtitle = incoming.subtitle.trim();
-      updatedFields.push('Subtitle');
-      nextBadges.subtitle = source;
+    if (incoming.subtitle?.trim()) {
+      if (locked('subtitle')) {
+        preservedLocked.push('Subtitle');
+      } else if (overwriteExisting || !baseDraft.metadata.subtitle.trim() || isPresetPlaceholder(baseDraft.metadata.subtitle)) {
+        nextSubtitle = incoming.subtitle.trim();
+        updatedFields.push('Subtitle');
+        nextBadges.subtitle = isPresetPlaceholder(nextSubtitle) ? 'preset' : source;
+      }
     }
 
     let nextAuthorFirst = baseDraft.metadata.authorFirstName;
-    if (
-      incoming.authorFirstName?.trim() &&
-      (overwriteExisting || !baseDraft.metadata.authorFirstName.trim())
-    ) {
-      nextAuthorFirst = incoming.authorFirstName.trim();
-      updatedFields.push('Author First Name');
-      nextBadges.authorFirst = source;
+    if (incoming.authorFirstName?.trim()) {
+      if (locked('authorFirstName')) {
+        preservedLocked.push('Author First Name');
+      } else if (overwriteExisting || !baseDraft.metadata.authorFirstName.trim() || isPresetPlaceholder(baseDraft.metadata.authorFirstName)) {
+        nextAuthorFirst = incoming.authorFirstName.trim();
+        const isPreset = isPresetPlaceholder(nextAuthorFirst);
+        updatedFields.push(isPreset ? 'Author First (Preset)' : 'Author First Name');
+        nextBadges.authorFirst = isPreset ? 'preset' : source;
+      }
     }
 
     let nextAuthorLast = baseDraft.metadata.authorLastName;
-    if (
-      incoming.authorLastName?.trim() &&
-      (overwriteExisting || !baseDraft.metadata.authorLastName.trim())
-    ) {
-      nextAuthorLast = incoming.authorLastName.trim();
-      updatedFields.push('Author Last Name');
-      nextBadges.authorLast = source;
+    if (incoming.authorLastName?.trim()) {
+      if (locked('authorLastName')) {
+        preservedLocked.push('Author Last Name');
+      } else if (overwriteExisting || !baseDraft.metadata.authorLastName.trim() || isPresetPlaceholder(baseDraft.metadata.authorLastName)) {
+        nextAuthorLast = incoming.authorLastName.trim();
+        const isPreset = isPresetPlaceholder(nextAuthorLast);
+        updatedFields.push(isPreset ? 'Author Last (Preset)' : 'Author Last Name');
+        nextBadges.authorLast = isPreset ? 'preset' : source;
+      }
     }
 
     let nextBlurb = baseDraft.metadata.descriptionHtml;
-    if (
-      incoming.blurbHtml?.trim() &&
-      (overwriteExisting || !baseDraft.metadata.descriptionHtml.trim())
-    ) {
-      nextBlurb = incoming.blurbHtml.trim();
-      updatedFields.push('Blurb');
-      nextBadges.blurb = source;
+    if (incoming.blurbHtml?.trim()) {
+      if (locked('descriptionHtml')) {
+        preservedLocked.push('Blurb');
+      } else if (overwriteExisting || !baseDraft.metadata.descriptionHtml.trim() || isPresetPlaceholder(baseDraft.metadata.descriptionHtml)) {
+        nextBlurb = incoming.blurbHtml.trim();
+        updatedFields.push('Blurb');
+        nextBadges.blurb = source;
+      }
     }
 
     const incomingKw = (incoming.keywords || []).map((k) => k.trim()).filter(Boolean).slice(0, 7);
     let nextKeywords = baseDraft.metadata.keywords ?? [];
-    if (incomingKw.length > 0 && (overwriteExisting || nextKeywords.length === 0)) {
-      nextKeywords = incomingKw;
-      updatedFields.push(`Keywords (${incomingKw.length})`);
-      nextBadges.keywords = source;
+    if (incomingKw.length > 0) {
+      if (locked('keywords')) {
+        preservedLocked.push('Keywords');
+      } else if (overwriteExisting || nextKeywords.length === 0) {
+        nextKeywords = incomingKw;
+        updatedFields.push(`Keywords (${incomingKw.length})`);
+        nextBadges.keywords = source;
+      }
     }
 
     const incomingCats = (incoming.categories || []).map((c) => c.trim()).filter(Boolean).slice(0, 3);
     let nextCategories = baseDraft.metadata.categories ?? [];
-    if (incomingCats.length > 0 && (overwriteExisting || nextCategories.length === 0)) {
-      nextCategories = incomingCats;
-      updatedFields.push(`Categories (${incomingCats.length})`);
-      nextBadges.categories = source;
+    if (incomingCats.length > 0) {
+      if (locked('categories')) {
+        preservedLocked.push('Categories');
+      } else if (overwriteExisting || nextCategories.length === 0) {
+        nextCategories = incomingCats;
+        updatedFields.push(`Categories (${incomingCats.length})`);
+        nextBadges.categories = source;
+      }
     }
 
     const existingNames = new Set((baseDraft.storyBible ?? []).map((e) => e.name.toLowerCase()));
@@ -1493,6 +1550,8 @@ export default function App() {
         categories: nextCategories,
       },
       storyBible: mergedBible,
+      unstructuredFallbackActive:
+        incoming.unstructuredFallbackUsed ?? baseDraft.unstructuredFallbackActive ?? false,
     };
 
     setDraft(updatedDraft);
@@ -1506,7 +1565,33 @@ export default function App() {
       body: JSON.stringify(updatedDraft),
     }).catch(() => {});
 
-    return { updatedDraft, updatedFields };
+    return { updatedDraft, updatedFields, preservedLocked };
+  }
+
+  async function handleSaveCustomChapterHeading(sectionIdx: number, nextHeading: string) {
+    if (!draft || !analysis) return;
+    const trimmed = nextHeading.trim();
+    if (!trimmed) return;
+    const nextCustom = {
+      ...(draft.customChapterHeadings ?? {}),
+      [String(sectionIdx)]: trimmed,
+    };
+    const nextDraft: BookProject = {
+      ...draft,
+      customChapterHeadings: nextCustom,
+    };
+    setDraft(nextDraft);
+    setAnalysis({
+      ...analysis,
+      sections: analysis.sections.map((s, i) => (i === sectionIdx ? { ...s, heading: trimmed } : s)),
+    });
+    setChapterRenameInput('');
+    await fetch(`/api/projects/${encodeURIComponent(nextDraft.projectId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(nextDraft),
+    }).catch(() => {});
+    setNotice({ text: `Locked chapter ${sectionIdx + 1} heading as "${trimmed}" (preserved across future scans).` });
   }
 
   async function handleLocalScanAutofill(projectOverride?: BookProject | null, triggeredByAttach = false) {
@@ -1561,7 +1646,7 @@ export default function App() {
         prev !== null && prev < scanAnalysis.sections.length ? prev : null
       );
 
-      const { updatedFields } = await applyResolvedFieldsToDraft(
+      const { updatedFields, preservedLocked } = await applyResolvedFieldsToDraft(
         activeDraft,
         {
           title: data.suggestedTitle,
@@ -1572,6 +1657,7 @@ export default function App() {
           keywords: data.suggestedKeywords,
           categories: data.suggestedCategories,
           storyBibleEntries: data.storyBibleEntries,
+          unstructuredFallbackUsed: Boolean(data.unstructuredFallbackUsed),
         },
         'local',
         false
@@ -1579,18 +1665,20 @@ export default function App() {
 
       await refreshAll();
 
-      const unresolved: string[] = Array.isArray(data.unresolvedFields) ? data.unresolvedFields : [];
       const chapterCount = scanAnalysis.sections?.length ?? 0;
       const populatedSummary =
         updatedFields.length > 0
           ? `Populated: ${updatedFields.join(', ')}.`
-          : 'All existing fields were already filled — chapters and audit updated.';
-      const unresolvedHint =
-        unresolved.length > 0
-          ? ` Still optional/unresolved: ${unresolved.join(', ')} (edit below or click "Enhance with AI Partner").`
+          : 'Chapters and audit updated cleanly.';
+      const lockNote =
+        preservedLocked.length > 0
+          ? ` Preserved your manual overrides: ${preservedLocked.join(', ')}.`
           : '';
+      const fallbackNote = data.unstructuredFallbackUsed
+        ? ' Unstructured draft absorbed into editable [CHANGE ME] presets — zero errors.'
+        : '';
       const formatTag = data.format ? `.${data.format}` : 'manuscript';
-      const summary = `Local scan read ${formatTag} (${(data.wordCount ?? 0).toLocaleString()} words, ${chapterCount} chapter${chapterCount === 1 ? '' : 's'}). ${populatedSummary}${unresolvedHint}`;
+      const summary = `Local scan read ${formatTag} (${(data.wordCount ?? 0).toLocaleString()} words, ${chapterCount} section${chapterCount === 1 ? '' : 's'}). ${populatedSummary}${lockNote}${fallbackNote}`;
 
       setLastScanSummary(summary);
       setLogs((prev) => [
@@ -2147,7 +2235,7 @@ export default function App() {
 
     setBusy(true);
     try {
-      const res = await fetch(`/api/projects/${encodeURIComponent(payload.projectId)}`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(payload.projectId)}?lockManualEdits=true`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -2159,7 +2247,10 @@ export default function App() {
       const saved: BookProject = await res.json();
       setDraft(saved);
       await refreshAll();
-      setNotice({ text: `Saved "${saved.metadata.title || 'Untitled'}" locally.` });
+      const lockedCount = saved.userLockedFields?.length ?? 0;
+      setNotice({
+        text: `Saved "${saved.metadata.title || 'Untitled'}" locally${lockedCount > 0 ? ` (${lockedCount} manual field${lockedCount === 1 ? '' : 's'} locked against re-scan overwrites)` : ''}.`,
+      });
       return saved;
     } catch {
       setNotice({ text: 'Local host unavailable while saving.', isError: true });
@@ -3347,137 +3438,190 @@ export default function App() {
                           }
                         />
                       </div>
-                      <div className={`field full ${updatedFieldBadges.title === 'ai' ? 'field-updated-ai' : updatedFieldBadges.title === 'local' ? 'field-updated' : ''}`}>
+                      <div className={`field full ${isPresetPlaceholder(draft.metadata.title) ? 'field-preset' : updatedFieldBadges.title === 'ai' ? 'field-updated-ai' : updatedFieldBadges.title === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="title">Book Title</label>
-                          {updatedFieldBadges.title && (
+                          {isPresetPlaceholder(draft.metadata.title) ? (
+                            <span className="field-updated-badge preset">Edit Preset</span>
+                          ) : isFieldUserLocked(draft, 'title') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.title && updatedFieldBadges.title !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.title === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.title === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <input
                           id="title"
                           value={draft.metadata.title}
-                          onChange={(e) =>
+                          onFocus={(e) => {
+                            if (isPresetPlaceholder(e.currentTarget.value)) e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setDraft({
                               ...draft,
-                              metadata: { ...draft.metadata, title: e.target.value },
-                            })
-                          }
+                              metadata: { ...draft.metadata, title: val },
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'title', val),
+                            });
+                          }}
                         />
                       </div>
-                      <div className={`field full ${updatedFieldBadges.subtitle === 'ai' ? 'field-updated-ai' : updatedFieldBadges.subtitle === 'local' ? 'field-updated' : ''}`}>
+                      <div className={`field full ${isPresetPlaceholder(draft.metadata.subtitle) ? 'field-preset' : updatedFieldBadges.subtitle === 'ai' ? 'field-updated-ai' : updatedFieldBadges.subtitle === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="subtitle">Subtitle (Optional)</label>
-                          {updatedFieldBadges.subtitle && (
+                          {isFieldUserLocked(draft, 'subtitle') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.subtitle && updatedFieldBadges.subtitle !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.subtitle === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.subtitle === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <input
                           id="subtitle"
                           value={draft.metadata.subtitle}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setDraft({
                               ...draft,
-                              metadata: { ...draft.metadata, subtitle: e.target.value },
-                            })
-                          }
+                              metadata: { ...draft.metadata, subtitle: val },
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'subtitle', val),
+                            });
+                          }}
                         />
                       </div>
-                      <div className={`field ${updatedFieldBadges.authorFirst === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorFirst === 'local' ? 'field-updated' : ''}`}>
+                      <div className={`field ${isPresetPlaceholder(draft.metadata.authorFirstName) ? 'field-preset' : updatedFieldBadges.authorFirst === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorFirst === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="author-first">Author First Name</label>
-                          {updatedFieldBadges.authorFirst && (
+                          {isPresetPlaceholder(draft.metadata.authorFirstName) ? (
+                            <span className="field-updated-badge preset">Edit Preset</span>
+                          ) : isFieldUserLocked(draft, 'authorFirstName') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.authorFirst && updatedFieldBadges.authorFirst !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.authorFirst === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.authorFirst === 'ai' ? 'AI Partner' : 'Local Scan'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <input
                           id="author-first"
                           placeholder="First name"
                           value={draft.metadata.authorFirstName}
-                          onChange={(e) =>
+                          onFocus={(e) => {
+                            if (isPresetPlaceholder(e.currentTarget.value)) e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setDraft({
                               ...draft,
-                              metadata: { ...draft.metadata, authorFirstName: e.target.value },
-                            })
-                          }
+                              metadata: { ...draft.metadata, authorFirstName: val },
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'authorFirstName', val),
+                            });
+                          }}
                         />
                       </div>
-                      <div className={`field ${updatedFieldBadges.authorLast === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorLast === 'local' ? 'field-updated' : ''}`}>
+                      <div className={`field ${isPresetPlaceholder(draft.metadata.authorLastName) ? 'field-preset' : updatedFieldBadges.authorLast === 'ai' ? 'field-updated-ai' : updatedFieldBadges.authorLast === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="author-last">Author Last Name</label>
-                          {updatedFieldBadges.authorLast && (
+                          {isPresetPlaceholder(draft.metadata.authorLastName) ? (
+                            <span className="field-updated-badge preset">Edit Preset</span>
+                          ) : isFieldUserLocked(draft, 'authorLastName') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.authorLast && updatedFieldBadges.authorLast !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.authorLast === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.authorLast === 'ai' ? 'AI Partner' : 'Local Scan'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <input
                           id="author-last"
                           placeholder="Last name"
                           value={draft.metadata.authorLastName}
-                          onChange={(e) =>
+                          onFocus={(e) => {
+                            if (isPresetPlaceholder(e.currentTarget.value)) e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setDraft({
                               ...draft,
-                              metadata: { ...draft.metadata, authorLastName: e.target.value },
-                            })
-                          }
+                              metadata: { ...draft.metadata, authorLastName: val },
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'authorLastName', val),
+                            });
+                          }}
                         />
                       </div>
                       <div className={`field full ${updatedFieldBadges.blurb === 'ai' ? 'field-updated-ai' : updatedFieldBadges.blurb === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="blurb">Book Description / Blurb</label>
-                          {updatedFieldBadges.blurb && (
+                          {isFieldUserLocked(draft, 'descriptionHtml') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.blurb && updatedFieldBadges.blurb !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.blurb === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.blurb === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <textarea
                           id="blurb"
                           value={draft.metadata.descriptionHtml}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const val = e.target.value;
                             setDraft({
                               ...draft,
-                              metadata: { ...draft.metadata, descriptionHtml: e.target.value },
-                            })
-                          }
+                              metadata: { ...draft.metadata, descriptionHtml: val },
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'descriptionHtml', val),
+                            });
+                          }}
                         />
                       </div>
                       <div className={`field full ${updatedFieldBadges.keywords === 'ai' ? 'field-updated-ai' : updatedFieldBadges.keywords === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="keywords">Keywords (up to 7, comma-separated)</label>
-                          {updatedFieldBadges.keywords && (
+                          {isFieldUserLocked(draft, 'keywords') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.keywords && updatedFieldBadges.keywords !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.keywords === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.keywords === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <input
                           id="keywords"
                           value={keywordsText}
-                          onChange={(e) => setKeywordsText(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setKeywordsText(val);
+                            setDraft({
+                              ...draft,
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'keywords', val),
+                            });
+                          }}
                           placeholder="cozy mystery, british coast, village detective"
                         />
                       </div>
                       <div className={`field full ${updatedFieldBadges.categories === 'ai' ? 'field-updated-ai' : updatedFieldBadges.categories === 'local' ? 'field-updated' : ''}`}>
                         <div className="field-label-row">
                           <label htmlFor="categories">Categories (up to 3, one per line)</label>
-                          {updatedFieldBadges.categories && (
+                          {isFieldUserLocked(draft, 'categories') ? (
+                            <span className="field-updated-badge locked">Locked By You</span>
+                          ) : updatedFieldBadges.categories && updatedFieldBadges.categories !== 'preset' ? (
                             <span className={`field-updated-badge ${updatedFieldBadges.categories === 'ai' ? 'ai' : ''}`}>
                               {updatedFieldBadges.categories === 'ai' ? 'Filled by AI Partner' : 'Filled Locally'}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <textarea
                           id="categories"
                           value={categoriesText}
-                          onChange={(e) => setCategoriesText(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCategoriesText(val);
+                            setDraft({
+                              ...draft,
+                              userLockedFields: withUserFieldLock(draft.userLockedFields, 'categories', val),
+                            });
+                          }}
                           placeholder="Fiction > Mystery & Detective > Cozy"
                         />
                       </div>
@@ -3884,14 +4028,55 @@ export default function App() {
                             <div>
                               <div className="chapter-active-title">
                                 {activeSection && activeSectionIdx !== null
-                                  ? `Editing Chapter ${activeSectionIdx + 1} of ${analysis.sections.length}: ${activeSection.heading}`
-                                  : `Editing Full Manuscript (${analysis.sections.length} Chapters Detected)`}
+                                  ? `Editing Section ${activeSectionIdx + 1} of ${analysis.sections.length}: ${activeSection.heading}`
+                                  : `Editing Full Manuscript (${analysis.sections.length} Section${analysis.sections.length === 1 ? '' : 's'})`}
                               </div>
                               <div className="chapter-active-sub">
                                 {activeSection
-                                  ? `${activeSection.wordCount.toLocaleString()} words in this chapter · Click any chapter card below to switch instantly`
-                                  : `${manuscriptWordCount.toLocaleString()} total words · ~${analysis.estimatedReadingMinutes} min read · Click any chapter card below to focus on it`}
+                                  ? `${activeSection.wordCount.toLocaleString()} words in this section · Click any card below to switch`
+                                  : `${manuscriptWordCount.toLocaleString()} total words · ~${analysis.estimatedReadingMinutes} min read${analysis.heuristicScan?.usedUnstructuredFallback ? ` · ${analysis.heuristicScan.fallbackReason}` : ''}`}
                               </div>
+                              {analysis.heuristicScan && (
+                                <div className="pill-row" style={{ marginTop: 4 }}>
+                                  {analysis.heuristicScan.usedUnstructuredFallback && (
+                                    <span className="pill amber">Unstructured Draft Fallback</span>
+                                  )}
+                                  <span className="pill">Prose: {analysis.heuristicScan.proseBlockCount}</span>
+                                  <span className="pill">Dialogue: {analysis.heuristicScan.dialogueBlockCount}</span>
+                                  {analysis.heuristicScan.sceneShiftCount > 0 && (
+                                    <span className="pill">Scene Shifts: {analysis.heuristicScan.sceneShiftCount}</span>
+                                  )}
+                                  {(analysis.heuristicScan.backstoryCues?.length ?? 0) > 0 && (
+                                    <span className="pill violet">
+                                      Backstory Cues: {analysis.heuristicScan.backstoryCues?.length}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {activeSection && activeSectionIdx !== null && isPresetPlaceholder(activeSection.heading) && (
+                                <div className="chapter-rename-row">
+                                  <input
+                                    type="text"
+                                    placeholder="Rename preset heading (e.g. Chapter 1: Arrival)"
+                                    value={chapterRenameInput}
+                                    onChange={(e) => setChapterRenameInput(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && chapterRenameInput.trim()) {
+                                        void handleSaveCustomChapterHeading(activeSectionIdx, chapterRenameInput);
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{ padding: '4px 9px', fontSize: 12 }}
+                                    disabled={!chapterRenameInput.trim()}
+                                    onClick={() => void handleSaveCustomChapterHeading(activeSectionIdx, chapterRenameInput)}
+                                  >
+                                    Lock Heading
+                                  </button>
+                                </div>
+                              )}
                             </div>
                             <div className="hero-actions">
                               {activeSectionIdx !== null && (
@@ -3974,14 +4159,16 @@ export default function App() {
                             </button>
                             {analysis.sections.map((sec, idx) => {
                               const isCurrent = activeSectionIdx === idx;
+                              const isPresetHeading = isPresetPlaceholder(sec.heading);
                               return (
                                 <button
                                   key={`${sec.heading}-${idx}`}
                                   type="button"
                                   role="listitem"
-                                  className={`chapter-card ${isCurrent ? 'active' : ''}`}
+                                  className={`chapter-card ${isCurrent ? 'active' : ''} ${isPresetHeading ? 'preset-card' : ''}`}
                                   onClick={() => {
                                     setActiveSectionIdx(idx);
+                                    setChapterRenameInput(isPresetHeading ? '' : sec.heading);
                                     setChapterReview(null);
                                     setManuscriptSelection({ start: 0, end: 0, text: '' });
                                   }}
@@ -3995,6 +4182,11 @@ export default function App() {
                                     </span>
                                     <span className="chapter-card-meta">
                                       <span>{sec.wordCount.toLocaleString()}w</span>
+                                      {isPresetHeading && !isCurrent && (
+                                        <span className="pill amber" style={{ padding: '1px 6px', fontSize: 12 }}>
+                                          PRESET
+                                        </span>
+                                      )}
                                       {isCurrent && (
                                         <span className="pill ok" style={{ padding: '1px 6px', fontSize: 12 }}>
                                           EDITING

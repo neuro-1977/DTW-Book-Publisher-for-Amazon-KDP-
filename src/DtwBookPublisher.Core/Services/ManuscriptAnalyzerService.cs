@@ -60,7 +60,9 @@ public sealed record ManuscriptAnalysisResult(
     string SuggestedAuthorFirstName = "",
     string SuggestedAuthorLastName = "",
     IReadOnlyList<string>? SuggestedCategories = null,
-    IReadOnlyList<string>? UnresolvedFields = null);
+    IReadOnlyList<string>? UnresolvedFields = null,
+    HeuristicScanReport? HeuristicScan = null,
+    IReadOnlyList<string>? PresetFieldsApplied = null);
 
 /// <summary>
 /// Deterministic local C# manuscript analyzer.
@@ -94,13 +96,60 @@ public static partial class ManuscriptAnalyzerService
         var wordCount = ManuscriptService.CountWords(text);
         var readingMinutes = wordCount == 0 ? 0 : Math.Max(1, (int)Math.Ceiling(wordCount / 225.0));
 
-        var sections = DetectSections(text);
-        var (suggestedTitle, suggestedSubtitle, suggestedAuthorFirst, suggestedAuthorLast) =
+        var formalSections = DetectSections(text);
+        var (heuristicScan, fallbackSections) = ManuscriptHeuristicScanner.Scan(text, formalSections);
+        var sections = formalSections.Count > 0 ? formalSections : fallbackSections;
+
+        // Preserve any author-customized chapter headings (one-way override sovereignty for chapter buckets)
+        if (project?.CustomChapterHeadings is { Count: > 0 } && sections.Count > 0)
+        {
+            var merged = new List<DetectedSection>(sections.Count);
+            for (var i = 0; i < sections.Count; i++)
+            {
+                var key = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (project.CustomChapterHeadings.TryGetValue(key, out var customHeading) &&
+                    !string.IsNullOrWhiteSpace(customHeading))
+                {
+                    merged.Add(sections[i] with { Heading = customHeading.Trim() });
+                }
+                else
+                {
+                    merged.Add(sections[i]);
+                }
+            }
+            sections = merged;
+        }
+
+        var (detectedTitle, suggestedSubtitle, detectedAuthorFirst, detectedAuthorLast) =
             ExtractLocalMetadata(text, project, docTitle, docAuthor, sourceFileName);
 
-        // Temporarily project suggested title into blurb generation when current title is blank/placeholder
+        var presetsApplied = new List<string>();
+        var suggestedTitle = detectedTitle;
+        if (string.IsNullOrWhiteSpace(suggestedTitle) && wordCount > 0)
+        {
+            suggestedTitle = ManuscriptHeuristicScanner.PresetTitle;
+            presetsApplied.Add("Title");
+        }
+
+        var suggestedAuthorFirst = detectedAuthorFirst;
+        var suggestedAuthorLast = detectedAuthorLast;
+        if (string.IsNullOrWhiteSpace(suggestedAuthorFirst) && string.IsNullOrWhiteSpace(suggestedAuthorLast) && wordCount > 0)
+        {
+            suggestedAuthorFirst = ManuscriptHeuristicScanner.PresetAuthorFirst;
+            suggestedAuthorLast = ManuscriptHeuristicScanner.PresetAuthorLast;
+            presetsApplied.Add("Author Name");
+        }
+
+        if (heuristicScan.UsedUnstructuredFallback)
+        {
+            presetsApplied.Add("Chapter 1 Heading");
+        }
+
+        // Temporarily project real (non-preset) suggested title into blurb generation when current title is blank/placeholder
         var blurbProject = project;
-        if (!string.IsNullOrWhiteSpace(suggestedTitle) && IsPlaceholderTitle(project?.Metadata?.Title))
+        if (!string.IsNullOrWhiteSpace(suggestedTitle)
+            && !ManuscriptHeuristicScanner.IsPresetPlaceholder(suggestedTitle)
+            && IsPlaceholderTitle(project?.Metadata?.Title))
         {
             blurbProject = new BookProject
             {
@@ -111,7 +160,7 @@ public static partial class ManuscriptAnalyzerService
 
         var keywords = ExtractSuggestedKeywords(text, project);
         var candidateNames = ExtractCandidateProperNouns(text);
-        var continuityEntries = BuildContinuityEntries(text, candidateNames);
+        var continuityEntries = BuildContinuityEntries(text, candidateNames, heuristicScan.BackstoryCues);
         var blurbOptions = BuildBlurbOptions(text, blurbProject, candidateNames);
         var suggestedCategories = InferLocalCategories(text, keywords);
         var (explicitDetected, explicitReason) = DetectExplicitContent(text);
@@ -120,15 +169,14 @@ public static partial class ManuscriptAnalyzerService
         var preFlight = RunDeterministicPreFlight(text, sections, project?.CraftPreferences);
 
         var unresolved = new List<string>();
-        if (string.IsNullOrWhiteSpace(suggestedTitle) && IsPlaceholderTitle(project?.Metadata?.Title))
+        if ((string.IsNullOrWhiteSpace(detectedTitle) || ManuscriptHeuristicScanner.IsPresetPlaceholder(suggestedTitle))
+            && IsPlaceholderTitle(project?.Metadata?.Title))
             unresolved.Add("Title");
-        if (string.IsNullOrWhiteSpace(suggestedAuthorFirst) && string.IsNullOrWhiteSpace(suggestedAuthorLast) &&
-            string.IsNullOrWhiteSpace(project?.Metadata?.AuthorFirstName) && string.IsNullOrWhiteSpace(project?.Metadata?.AuthorLastName))
+        if (string.IsNullOrWhiteSpace(detectedAuthorFirst) && string.IsNullOrWhiteSpace(detectedAuthorLast) &&
+            IsBlankOrPreset(project?.Metadata?.AuthorFirstName) && IsBlankOrPreset(project?.Metadata?.AuthorLastName))
             unresolved.Add("Author Name");
         if (string.IsNullOrWhiteSpace(suggestedSubtitle) && string.IsNullOrWhiteSpace(project?.Metadata?.Subtitle))
             unresolved.Add("Subtitle");
-        if (sections.Count == 0 && wordCount > 0)
-            unresolved.Add("Chapters");
 
         return new ManuscriptAnalysisResult(
             WordCount: wordCount,
@@ -148,13 +196,22 @@ public static partial class ManuscriptAnalyzerService
             SuggestedAuthorFirstName: suggestedAuthorFirst,
             SuggestedAuthorLastName: suggestedAuthorLast,
             SuggestedCategories: suggestedCategories,
-            UnresolvedFields: unresolved);
+            UnresolvedFields: unresolved,
+            HeuristicScan: heuristicScan,
+            PresetFieldsApplied: presetsApplied);
+    }
+
+    public static bool IsBlankOrPreset(string? value)
+    {
+        var t = (value ?? string.Empty).Trim();
+        return t.Length == 0 || ManuscriptHeuristicScanner.IsPresetPlaceholder(t);
     }
 
     public static bool IsPlaceholderTitle(string? title)
     {
         var t = (title ?? string.Empty).Trim();
         return t.Length == 0
+            || ManuscriptHeuristicScanner.IsPresetPlaceholder(t)
             || t.Equals("Untitled Book Draft", StringComparison.OrdinalIgnoreCase)
             || t.Equals("Untitled", StringComparison.OrdinalIgnoreCase)
             || t.Equals("New Book", StringComparison.OrdinalIgnoreCase);
@@ -206,17 +263,20 @@ public static partial class ManuscriptAnalyzerService
             }
         }
 
-        // 2. Title & Subtitle extraction: prefer opening title-page lines before Chapter 1 / "by ..."
+        // 2. Title & Subtitle extraction: distinguish real title-page lines from unformatted freestyle prose
         var preChapterLines = new List<string>();
-        foreach (var line in openingLines.Take(8))
+        for (var i = 0; i < Math.Min(openingLines.Count, 8); i++)
         {
+            var line = openingLines[i];
             if (SectionHeadingRegex().IsMatch(line) || AuthorByLineRx().IsMatch(line) || CopyrightAuthorRx().IsMatch(line))
                 break;
-            if (line.Length is >= 2 and <= 95 && !line.EndsWith('.') && !line.StartsWith('"') && !line.StartsWith('“'))
+
+            var looksLikeTitleLine = LooksLikeTitlePageLine(line, i + 1 < openingLines.Count ? openingLines[i + 1] : null);
+            if (looksLikeTitleLine)
             {
                 preChapterLines.Add(line);
             }
-            else if (preChapterLines.Count > 0)
+            else
             {
                 break;
             }
@@ -263,6 +323,31 @@ public static partial class ManuscriptAnalyzerService
         }
 
         return (title, subtitle, authorFirst, authorLast);
+    }
+
+    private static bool LooksLikeTitlePageLine(string line, string? nextLine)
+    {
+        var trimmed = line.Trim('#', '*', ' ');
+        if (trimmed.Length is < 2 or > 78) return false;
+        if (trimmed.StartsWith('"') || trimmed.StartsWith('“') || trimmed.StartsWith('\'')) return false;
+        if (trimmed.EndsWith('.') || trimmed.EndsWith('!') || trimmed.EndsWith('?') || trimmed.EndsWith(',') || trimmed.EndsWith(';'))
+            return false;
+
+        var words = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0 || words.Length > 10) return false;
+
+        // Explicit markdown heading or immediately followed by "by ..." / "Chapter ..." / "Copyright"
+        if (line.StartsWith('#')) return true;
+        if (!string.IsNullOrWhiteSpace(nextLine) &&
+            (AuthorByLineRx().IsMatch(nextLine) || SectionHeadingRegex().IsMatch(nextLine) || CopyrightAuthorRx().IsMatch(nextLine)))
+            return true;
+
+        // Check Title Case / ALL CAPS ratio so freestyle prose sentences without periods aren't mistaken for book titles
+        var small = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with" };
+        var contentWords = words.Where((w, idx) => idx == 0 || !small.Contains(w)).ToList();
+        var capitalized = contentWords.Count(w => w.Length > 0 && char.IsUpper(w[0]));
+        return contentWords.Count > 0 && capitalized >= Math.Ceiling(contentWords.Count * 0.65);
     }
 
     public static (string First, string Last) SplitAuthorName(string raw)
@@ -821,7 +906,10 @@ public static partial class ManuscriptAnalyzerService
             .ToList();
     }
 
-    private static List<StoryBibleEntry> BuildContinuityEntries(string text, IReadOnlyList<string> names)
+    private static List<StoryBibleEntry> BuildContinuityEntries(
+        string text,
+        IReadOnlyList<string> names,
+        IReadOnlyList<HeuristicBackstoryCue>? backstoryCues = null)
     {
         var locationHints = new[]
         {
@@ -836,6 +924,10 @@ public static partial class ManuscriptAnalyzerService
             .Where(s => s.Length >= 20)
             .ToList();
 
+        var cueLookup = (backstoryCues ?? [])
+            .GroupBy(c => c.EntityName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
         var entries = new List<StoryBibleEntry>();
         foreach (var name in names)
         {
@@ -848,6 +940,12 @@ public static partial class ManuscriptAnalyzerService
                 firstSentence = firstSentence[..167].TrimEnd() + "...";
             }
 
+            var cueNote = string.Empty;
+            if (cueLookup.TryGetValue(name, out var matchedCues) && matchedCues.Count > 0)
+            {
+                cueNote = $" Backstory cue ({matchedCues[0].CueKind}): \"{matchedCues[0].Excerpt}\"";
+            }
+
             entries.Add(new StoryBibleEntry
             {
                 Id = Guid.NewGuid().ToString(),
@@ -857,9 +955,24 @@ public static partial class ManuscriptAnalyzerService
                     ? $"Setting ({mentions} mention{(mentions == 1 ? "" : "s")})"
                     : $"Cast ({mentions} mention{(mentions == 1 ? "" : "s")})",
                 Disposition = string.Empty,
-                Notes = string.IsNullOrWhiteSpace(firstSentence)
+                Notes = (string.IsNullOrWhiteSpace(firstSentence)
                     ? "Auto-detected from manuscript."
-                    : $"First context: \"{firstSentence}.\""
+                    : $"First context: \"{firstSentence}.\"") + cueNote
+            });
+        }
+
+        // Also surface any named backstory entity caught by relationship/history cues that wasn't already in top names
+        foreach (var cue in backstoryCues ?? [])
+        {
+            if (entries.Any(e => e.Name.Equals(cue.EntityName, StringComparison.OrdinalIgnoreCase))) continue;
+            entries.Add(new StoryBibleEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                Kind = "Character",
+                Name = cue.EntityName,
+                Role = $"Backstory cue ({cue.CueKind})",
+                Disposition = string.Empty,
+                Notes = $"\"{cue.Excerpt}\""
             });
         }
 
