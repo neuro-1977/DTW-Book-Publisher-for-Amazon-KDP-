@@ -192,13 +192,13 @@ textarea {
   font-size: 14px;
 }
 
-/* Outer Sanctum Shell */
+/* Outer Sanctum Shell — Compact Laptop Tuned */
 .studio-root {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  padding: 8px;
-  gap: 8px;
+  padding: 4px;
+  gap: 5px;
   background: var(--bg-void);
 }
 
@@ -206,9 +206,9 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 9px;
   background: var(--bg-frame);
   border: 1px solid var(--border-frame);
   box-shadow: 0 0 18px var(--accent-glow);
@@ -265,18 +265,18 @@ textarea {
   color: var(--accent-bright);
 }
 
-/* 3-Pane Sanctum Body */
+/* 3-Pane Sanctum Body — Slimmer Sidebars for Generous Center Space */
 .studio-body {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr) 300px;
-  gap: 8px;
+  grid-template-columns: 214px minmax(0, 1fr) 244px;
+  gap: 5px;
   flex: 1;
   min-height: 0;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1080px) {
   .studio-body {
-    grid-template-columns: 230px minmax(0, 1fr);
+    grid-template-columns: 194px minmax(0, 1fr);
   }
   .inspector-pane {
     display: none;
@@ -287,7 +287,7 @@ textarea {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--bg-frame);
   border: 1px solid var(--border-frame);
   overflow: hidden;
@@ -297,8 +297,8 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 6px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   flex-shrink: 0;
@@ -307,7 +307,7 @@ textarea {
 .pane-label {
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
 }
@@ -315,16 +315,16 @@ textarea {
 .pane-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 12px;
+  padding: 6px;
 }
 
 /* Left Rail — Bookshelf */
 .shelf-controls {
-  padding: 10px 12px;
+  padding: 6px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .shelf-filter {
@@ -332,15 +332,15 @@ textarea {
   background: var(--bg-input);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  padding: 7px 10px;
+  border-radius: 6px;
+  padding: 5px 8px;
   font-size: 13px;
 }
 
 .shelf-btn-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 5px;
 }
 
 .book-row {
@@ -349,14 +349,14 @@ textarea {
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid transparent;
-  border-radius: 8px;
-  padding: 10px 11px;
-  margin-bottom: 8px;
+  border-radius: 7px;
+  padding: 6px 8px;
+  margin-bottom: 5px;
   color: var(--text-primary);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -387,11 +387,11 @@ textarea {
   gap: 6px;
 }
 
-/* Center Workspace — Panoramic Banner + Tabs */
+/* Center Workspace — Compact Banner + Tabs */
 .sanctum-hero {
   position: relative;
-  min-height: 112px;
-  padding: 16px 20px;
+  min-height: 66px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border-frame);
   background-color: var(--bg-panel);
   background-size: cover;
@@ -399,8 +399,8 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-end;
-  gap: 14px;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -433,8 +433,8 @@ textarea {
 }
 
 .hero-title {
-  margin: 0 0 6px;
-  font-size: 22px;
+  margin: 0 0 3px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
@@ -442,14 +442,14 @@ textarea {
 .pill-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
+  gap: 4px;
+  padding: 2px 8px;
   border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
@@ -485,7 +485,7 @@ textarea {
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* Sanctum Tab Bar */
@@ -493,8 +493,8 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  padding: 7px 12px;
+  gap: 4px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   flex-shrink: 0;
@@ -505,7 +505,7 @@ textarea {
   color: var(--text-secondary);
   border: 1px solid transparent;
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 4px 9px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -531,7 +531,7 @@ textarea {
   color: var(--accent-ink);
   border: 1px solid var(--accent);
   border-radius: 7px;
-  padding: 8px 14px;
+  padding: 6px 11px;
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -554,7 +554,7 @@ textarea {
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
-  padding: 8px 13px;
+  padding: 6px 10px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -569,7 +569,7 @@ textarea {
   color: var(--sem-error);
   border: 1px solid var(--sem-error-border);
   border-radius: 7px;
-  padding: 6px 10px;
+  padding: 4px 8px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -586,41 +586,41 @@ textarea {
 .workspace-content {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 20px 28px;
+  padding: 10px 12px 16px;
 }
 
 .editorial-card {
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--accent);
-  border-radius: 10px;
-  padding: 16px 18px;
-  margin-bottom: 16px;
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
 }
 
 .editorial-card-title {
-  margin: 0 0 4px;
+  margin: 0 0 2px;
   font-size: 15px;
   font-weight: 700;
   color: var(--accent-bright);
 }
 
 .editorial-card-sub {
-  margin: 0 0 14px;
+  margin: 0 0 8px;
   font-size: 13px;
   color: var(--text-secondary);
 }
 
 .grid-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
 .field.full {
@@ -641,8 +641,8 @@ textarea {
   background: var(--bg-input);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  padding: 9px 11px;
+  border-radius: 6px;
+  padding: 6px 9px;
 }
 
 .field input:focus,
@@ -653,7 +653,7 @@ textarea {
 }
 
 .field textarea {
-  min-height: 96px;
+  min-height: 74px;
   resize: vertical;
 }
 
@@ -683,10 +683,10 @@ textarea {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  margin: 10px 0;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  margin: 6px 0;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
@@ -712,19 +712,19 @@ textarea {
 
 /* Royalty Box */
 .royalty-box {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border-radius: 9px;
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
   background: var(--sem-ok-bg);
   border: 1px solid var(--sem-ok-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .royalty-value {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
   color: var(--sem-ok);
   font-variant-numeric: tabular-nums;
@@ -733,9 +733,9 @@ textarea {
 /* Gemini Prompt Catalog */
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 7px;
+  margin-bottom: 8px;
 }
 
 .catalog-card {
@@ -744,12 +744,12 @@ textarea {
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid transparent;
-  border-radius: 8px;
-  padding: 12px;
+  border-radius: 7px;
+  padding: 8px 10px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
 .catalog-card.selected {
@@ -773,49 +773,49 @@ textarea {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 12px;
-  border-radius: 10px;
+  padding: 8px 6px;
+  border-radius: 8px;
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .cover-img {
   width: 100%;
-  max-width: 196px;
-  max-height: 290px;
+  max-width: 162px;
+  max-height: 224px;
   object-fit: cover;
   border-radius: 6px;
   border: 1px solid var(--border-frame);
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.5);
 }
 
 .cover-placeholder {
-  width: 184px;
-  height: 274px;
+  width: 148px;
+  height: 214px;
   border-radius: 4px 8px 8px 4px;
   background: linear-gradient(145deg, #171e2b 0%, #0b0f17 65%, #1c160d 100%);
   border: 1px solid var(--border-frame);
-  border-left: 6px solid var(--accent);
-  padding: 18px 14px;
+  border-left: 5px solid var(--accent);
+  padding: 12px 10px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
   text-align: center;
 }
 
 .cover-placeholder-title {
   font-family: Georgia, serif;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--accent-bright);
-  line-height: 1.3;
+  line-height: 1.25;
 }
 
 .cover-placeholder-author {
   font-size: 12px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #cbd5e1;
 }
@@ -823,16 +823,16 @@ textarea {
 .checklist {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+  gap: 4px;
+  margin-bottom: 8px;
 }
 
 .check-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 7px 10px;
-  border-radius: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   font-size: 12px;
@@ -849,14 +849,14 @@ textarea {
 }
 
 .log-box {
-  padding: 10px;
-  border-radius: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
   background: #06090d;
   color: #cbd5e1;
   border: 1px solid var(--border-subtle);
   font-family: Consolas, monospace;
   font-size: 12px;
-  max-height: 220px;
+  max-height: 170px;
   overflow-y: auto;
 }
 
@@ -880,7 +880,7 @@ textarea {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .rich-desk-wrap.focus-zen {
@@ -910,9 +910,9 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 9px;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   transition: opacity 0.28s ease;
@@ -1000,9 +1000,9 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 7px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
@@ -1164,15 +1164,15 @@ textarea {
 
 /* Writing Canvas */
 .rich-editor-canvas {
-  min-height: 480px;
-  max-height: 700px;
+  min-height: 360px;
+  max-height: 580px;
   overflow-y: auto;
-  padding: 32px clamp(24px, 5vw, 56px);
-  border-radius: 10px;
+  padding: 18px clamp(16px, 3vw, 34px);
+  border-radius: 9px;
   background: var(--bg-input);
   border: 1px solid var(--border-frame);
   color: var(--text-primary);
-  line-height: 1.8;
+  line-height: 1.75;
   outline: none;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
@@ -1355,9 +1355,9 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   font-size: 12px;
@@ -1365,7 +1365,7 @@ textarea {
 }
 
 .rich-drawer {
-  padding: 12px 14px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-frame);
@@ -1433,9 +1433,9 @@ textarea {
 }
 
 .notice-bar {
-  margin: 0 0 14px;
-  padding: 10px 14px;
-  border-radius: 8px;
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
   font-size: 13px;
   background: var(--sem-ok-bg);
   border: 1px solid var(--sem-ok-border);
@@ -1497,9 +1497,9 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-  padding-top: 12px;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -1507,7 +1507,7 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .chapter-active-banner {
@@ -1515,12 +1515,12 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 9px;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
   background: var(--accent-surface);
   border: 1px solid var(--border-strong);
-  margin: 10px 0 8px;
+  margin: 6px 0;
 }
 
 .chapter-active-title {
@@ -1532,25 +1532,25 @@ textarea {
 .chapter-active-sub {
   font-size: 12px;
   color: var(--text-secondary);
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .chapter-nav-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 7px;
-  max-height: 210px;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 5px;
+  max-height: 168px;
   overflow-y: auto;
-  padding: 4px 2px 6px;
+  padding: 2px 2px 4px;
 }
 
 .chapter-card {
   text-align: left;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
